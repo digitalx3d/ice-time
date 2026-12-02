@@ -1,13 +1,27 @@
 # Stick time scraper
 
-Builds one table of stick time, stick and puck, goalie/shooter and open hockey sessions at:
+Builds one table of stick time, stick and puck, goalie/shooter and open hockey sessions, plus
+youth clinics and camps, at:
 
-- AZ Ice Gilbert (DaySmart booking system)
-- AZ Ice Arcadia (DaySmart booking system)
+- Ice Den Chandler (SportsEngine sign-up pages; clinics and camps only right now)
 - Mountain America Community Iceplex, Tempe (Sportified, mullett.sportified.net)
+- AZ Ice Arcadia (DaySmart booking system)
+- Coyotes Community Ice Center, Mesa (hand-typed clinic pages; clinics only)
+- AZ Ice Gilbert (DaySmart booking system)
+- Ice Den Scottsdale (SportsEngine sign-up pages)
+- AZ Ice Peoria (DaySmart booking system)
 
 Each session is checked against a skater's age (13 by default). Sessions the boys can join
-go in the main table; adult-only sessions go in a short appendix.
+go in the main table; clinics and camps get their own section; adult-only sessions go in a
+short appendix.
+
+## School hours (edit each semester)
+
+`scraper/school-calendar.json` holds the school week, the travel buffer, breaks and early-release
+days. The calendar page's two school switches ("Hide sessions during school" and "Hide sessions
+too close to school") read it, and so does the count in the markdown summary. Edit it for a new
+semester and re-run; no code changes. The run stops with a plain message if the file is malformed.
+It deliberately does not name the school: the repo and the page are public.
 
 ## Re-run it (weekly)
 
@@ -41,21 +55,33 @@ Options:
 `.github/workflows/refresh.yml` runs the same scrape on GitHub's servers every Monday and
 Thursday at 6:00 am Arizona time, and on demand from the repo's Actions tab ("Run workflow").
 It publishes the calendar page to GitHub Pages as `index.html`, with a robots.txt and a
-noindex tag so search engines skip it. If any rink fails, the run stops before publishing and
+noindex tag so search engines skip it. If any rink fails (Mesa excepted, see below), the run stops before publishing and
 the last good page stays up. The page shows a yellow warning once its data is more than five
 days old. Only `scraper/` and `.github/` are in the repo (see `.gitignore`).
 
 ## How it reads each rink
 
-- **AZ Ice (Gilbert, Arcadia):** the public JSON feed behind DaySmart's booking pages
-  (`api.daysmartrecreation.com/v1`, company `azice`, facility 2 is Gilbert, 3 is Arcadia).
+- **AZ Ice (Gilbert, Arcadia, Peoria):** the public JSON feed behind DaySmart's booking pages
+  (`api.daysmartrecreation.com/v1`, company `azice`, facility 1 is Peoria, 2 is Gilbert, 3 is Arcadia).
+  Clinics and camps come from the same feed (event types Class, Camp, SRR Camp, AZ Ice Academy),
+  minus learn to skate and its hockey levels, figure skating, adult and goalie-only programs.
   Ages come from the program's age range and birthdate limits; price from the program's
   product; spots from the session summary. This is the same data the booking page shows.
 - **Mountain America Community Iceplex:** the server-rendered program pages
   (`/pages/hockey/sticktime`, `/adult-open-hockey`, `/flow-hockey`). Spots come from each
   session's `/products/<id>` page once sign-up is open. The full `/schedule` page sits
   behind a Cloudflare bot check, which we do not try to get around, so only the next
-  six or so sessions per program are visible on any run.
+  six or so sessions per program are visible on any run. The power skate class
+  (`/power-skate-camps`) feeds the clinics view.
+- **Ice Den Chandler and Scottsdale:** SportsEngine sites. Youth stick time and youth clinics
+  are read from the public welcome page of each sign-up form linked from the rink's youth
+  hockey and skills clinic pages (a table of date, division, time). Only the boys' division
+  (Bantam, or the Advanced clinic level) is kept. Camps come from the cards on each rink's
+  camps page; they are run by outside companies and list dates but not times, so they show as
+  all-day entries. Adult sessions (Mindbody, 18 and over) are not read.
+- **Coyotes Community Ice Center (Mesa):** no stick time program. Clinics are read from the
+  home page ("Date: ... Time: ... Cost: ...") and the clinic pages in its site map. Best
+  effort; a failure here becomes a note instead of stopping the publish.
 
 The rinks' WordPress sites (azice.com, azicegilbert.com, azicearcadia.com,
 mullettarena.com) refuse automated connections, so nothing is read from them.
@@ -72,3 +98,6 @@ rink's section fails with a message and the rest of the run still completes.
   `sources/daysmart.mjs` and the page list at the top of `sources/sportified.mjs`.
 - AZ Ice adds a rink or changes facility numbers: `DAYSMART_RINKS` in `sources/daysmart.mjs`.
 - Sportified changes its page layout: `parseRows` and `parseProduct` in `sources/sportified.mjs`.
+- Ice Den moves its pages: the page addresses are in `ICEDEN_RINKS` at the top of `sources/iceden.mjs`.
+- Adding a rink to the page: give it a key, color and short name in `RINKS` at the top of
+  `calendar.mjs` (three spare colors are listed there).

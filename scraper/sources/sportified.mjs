@@ -27,6 +27,16 @@ const PAGES = [
     type: 'Flow hockey (structured drop-in game)',
     ages: { label: 'Adults 18+ only', minAge: 18 },
   },
+  {
+    // Clinics toggle only. The same table also lists "Hustle & Flow" adult sessions; rowFilter
+    // keeps just the power skate class.
+    path: '/pages/hockey/power-skate-camps',
+    type: 'Power skating class (XSkate Fit)',
+    kind: 'clinic',
+    rowFilter: (name) => /power skate/i.test(name) && !/adult|hustle/i.test(name),
+    ages: { label: 'Ages 6 and up; previous hockey skating experience and full gear required', minAge: 6 },
+    notes: ['60-minute coached power skating class, youth and adults grouped by age and skill', 'Full gear required'],
+  },
 ];
 
 function parseRows(html) {
@@ -74,12 +84,12 @@ export async function scrapeSportified({ start, end, today, nowLocal, kidAge, lo
     const pageUrl = BASE + pg.path;
     const html = await fetchText(pageUrl);
     log(`  Sportified: ${pg.path}`);
-    const rows = parseRows(html);
+    const rows = parseRows(html).filter((r) => !pg.rowFilter || pg.rowFilter(r.name));
     const info = parseGeneralInfo(html);
     const inWindow = rows.filter((r) => r.date >= start && r.date <= end && `${r.date}T${r.end}` > nowLocal);
 
     const lastListed = rows.map((r) => r.date).sort().pop();
-    if (rows.length >= 6 && lastListed && lastListed < end && pg.ages.minAge == null) {
+    if (!pg.kind && rows.length >= 6 && lastListed && lastListed < end && pg.ages.minAge == null) {
       gaps.push(
         `${RINK}: its stick time page only lists the next ${rows.length} sessions (through ${lastListed}). ` +
           `Anything after that is not visible to the scraper yet; re-run weekly to pick it up.`,
@@ -92,7 +102,7 @@ export async function scrapeSportified({ start, end, today, nowLocal, kidAge, lo
       let price = info.price || 'Not shown';
       let url = pageUrl;
       let urlLabel = 'Session page';
-      const notes = [];
+      const notes = [...(pg.notes || [])];
 
       if (r.productPath) {
         url = BASE + r.productPath;
@@ -107,7 +117,7 @@ export async function scrapeSportified({ start, end, today, nowLocal, kidAge, lo
         notes.push('Online sign-up link not posted yet; it appears on the session page closer to the date');
       }
       if (info.goaliesFree && !notes.some((n) => /^Goalies/.test(n))) notes.push('Goalies free');
-      if (pg.ages.minAge == null) {
+      if (!pg.kind && pg.ages.minAge == null) {
         notes.push('Online registration only (can register on your phone at the rink if spots remain)');
         notes.push('Own gear, no rentals; bring your own pucks; no Gretzky/Jofa helmets; no lessons or team drills');
       }
@@ -119,6 +129,7 @@ export async function scrapeSportified({ start, end, today, nowLocal, kidAge, lo
         start: r.start,
         end: r.end,
         time: `${prettyTime(r.start)}-${prettyTime(r.end)}`,
+        kind: pg.kind || 'open',
         type: pg.type,
         programName: r.name,
         ages: elig.label,

@@ -11,10 +11,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { arizonaNow, addDays, sortSessions, toCsv, toMarkdownTable, COLUMNS } from './lib.mjs';
+import { arizonaNow, addDays, sortSessions, toCsv, toMarkdownTable, loadSchoolCalendar } from './lib.mjs';
 import { scrapeDaySmart } from './sources/daysmart.mjs';
 import { scrapeSportified } from './sources/sportified.mjs';
-import { writeCalendar } from './calendar.mjs';
+import { scrapeIceDen } from './sources/iceden.mjs';
+import { scrapeCcic } from './sources/ccic.mjs';
+import { writeCalendar, schoolConflict } from './calendar.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -34,19 +36,27 @@ const log = (m) => console.error(m);
 
 log(`Window ${start} to ${end} (Arizona time now ${nowLocal}), eligibility for age ${kidAge}`);
 
+// School hours for the page's school filters. A broken file stops the run (and so the publish)
+// rather than silently showing sessions the boys can't make.
+const school = loadSchoolCalendar(path.join(here, 'school-calendar.json'));
+
 const results = [];
 const failed = [];
-for (const [label, fn] of [
-  ['AZ Ice (DaySmart)', scrapeDaySmart],
-  ['Mountain America Community Iceplex (Sportified)', scrapeSportified],
+// critical: a failure stops the publish (the last good page stays up). Mesa only feeds the
+// optional clinics view from hand-typed pages, so a failure there becomes a note instead.
+for (const [label, fn, critical] of [
+  ['AZ Ice: Gilbert, Arcadia, Peoria (DaySmart)', scrapeDaySmart, true],
+  ['Mountain America Community Iceplex (Sportified)', scrapeSportified, true],
+  ['Ice Den Chandler and Scottsdale (SportsEngine)', scrapeIceDen, true],
+  ['Coyotes Community Ice Center, Mesa (clinic pages)', scrapeCcic, false],
 ]) {
   log(`Reading ${label}...`);
   try {
     results.push({ label, ...(await fn({ start, end, today, nowLocal, kidAge, log })) });
   } catch (err) {
-    log(`  FAILED: ${err.message}`);
-    failed.push(label);
-    results.push({ label, sessions: [], gaps: [`${label}: scrape failed (${err.message}). Re-run, or check the site by hand.`] });
+    log(`  FAILED${critical ? '' : ' (not critical, publishing anyway)'}: ${err.message}`);
+    if (critical) failed.push(label);
+    results.push({ label, sessions: [], gaps: [`${label}: could not be read this time (${err.message}). Its sessions are missing until the next refresh.`] });
   }
 }
 
@@ -54,10 +64,18 @@ const all = sortSessions(results.flatMap((r) => r.sessions));
 const gaps = results.flatMap((r) => r.gaps);
 
 const tag = { open: 'YES', unclear: 'UNCLEAR', 'not-open': 'NO' };
-for (const s of all) s.ages = `${tag[s.eligibility]}: ${s.ages}`;
+const KIND = { open: 'Open ice', clinic: 'Clinic', camp: 'Camp' };
+for (const s of all) {
+  s.kind = s.kind || 'open';
+  s.ages = `${tag[s.eligibility]}: ${s.ages}`;
+  s.kindLabel = KIND[s.kind];
+}
 
-const main = all.filter((s) => s.eligibility !== 'not-open');
+// The markdown and CSV keep the open-ice table as before; clinics and camps get their own section.
+const main = all.filter((s) => s.eligibility !== 'not-open' && s.kind === 'open');
+const clinics = all.filter((s) => s.eligibility !== 'not-open' && s.kind !== 'open');
 const notOpen = all.filter((s) => s.eligibility === 'not-open');
+const makeable = main.filter((s) => !schoolConflict(s, school, { during: true, close: true }));
 
 // ---------- markdown ----------
 const counts = (rows) =>
@@ -82,13 +100,21 @@ md.push(`# Stick time and open hockey: ${start} to ${end}`);
 md.push('');
 md.push(`Generated ${nowLocal.replace('T', ' ')} Arizona time by \`node scraper/run.mjs\`. Eligibility checked for a ${kidAge}-year-old.`);
 md.push('');
-md.push(`**Sessions open to a ${kidAge}-year-old (or unclear):** ${main.length} (${counts(main) || 'none'})`);
+md.push(`**Open-ice sessions open to a ${kidAge}-year-old (or unclear):** ${main.length} (${counts(main) || 'none'})`);
+md.push('');
+md.push(`**Of those, outside school hours with the ${school.bufferMinutes}-minute travel buffer** (from scraper/school-calendar.json): ${makeable.length} (${counts(makeable) || 'none'})`);
 md.push('');
 md.push('"Ages" starts with YES (open to the boys) or UNCLEAR (check with the rink). Times are Arizona local. "Spots left" comes from the booking system at the time of the run; "Not shown" means the rink does not publish a cap for that session.');
 md.push('');
 md.push(toMarkdownTable(main));
 md.push('');
-md.push('## Appendix: sessions NOT open to a 13-year-old');
+md.push('## Clinics and camps');
+md.push('');
+md.push('Coached sessions the boys are eligible for (or where eligibility is unclear). On the calendar page they sit behind the "Show clinics and camps" switch. Learn to skate, figure skating, adult and goalie-only sessions are left out.');
+md.push('');
+md.push(clinics.length ? toMarkdownTable(clinics) : 'None found in this window.');
+md.push('');
+md.push(`## Appendix: sessions NOT open to a ${kidAge}-year-old`);
 md.push('');
 if (!appendixRows.length) md.push('None found in this window.');
 else {
@@ -102,23 +128,25 @@ md.push('');
 md.push('## Coverage notes');
 md.push('');
 for (const g of gaps) md.push(`- ${g}`);
-md.push('- AZ Ice Gilbert and Arcadia: read from the DaySmart booking system that powers apps.daysmartrecreation.com (company "azice"). Reliable: it is the same data the booking page shows.');
+md.push('- AZ Ice Gilbert, Arcadia and Peoria: read from the DaySmart booking system that powers apps.daysmartrecreation.com (company "azice"). Reliable: it is the same data the booking page shows.');
 md.push('- AZ Ice Gilbert "Book (drop-in page)" links open that day\'s drop-in list for Gilbert; pick the session and "Add to cart" (needs a DaySmart account, free to create).');
 md.push('- AZ Ice Arcadia stick time has online sign-up switched off in DaySmart, so it never appears on the online drop-in page. Rows link to the public DaySmart calendar for that day (it lists every AZ Ice rink; look for "AZ Ice Arcadia"). Call 602-957-9966 to confirm how to pay, most likely at the front desk.');
 md.push('- Gilbert "Spots left" counts single-session sign-ups. DaySmart also shows about 19 people signed up for the whole month of Gilbert stick time; it is not confirmed whether they count against the 30 spots, so popular sessions may be busier than the number suggests.');
 md.push('- Mountain America Community Iceplex: read from mullett.sportified.net program pages. The full schedule page there is behind a bot check, so only the next handful of sessions per program are visible.');
-md.push('- Excluded on purpose: classes, clinics, camps, learn to skate, leagues, public skate, freestyle, Coaches Corner, power skating, and the goalie-only skills clinic at Gilbert (its shooter slot is included). Chandler Ice Den is not scraped (no youth stick time).');
+md.push('- Ice Den Chandler and Ice Den Scottsdale: youth stick time and youth clinics are read from their public SportsEngine sign-up pages; camps from each rink camps page. Youth stick time there is coached (drills, then scrimmage), sold in seasonal batches, and needs the Coyotes Development Program Initiation program finished. Adult sessions there are 18 and over and are not read.');
+md.push('- Coyotes Community Ice Center (Mesa): no stick time program; its clinics are read from hand-typed pages, best effort.');
+md.push('- Excluded on purpose: learn to skate and its hockey levels, leagues, tournaments, public skate, freestyle, figure skating, Coaches Corner (private lessons) and goalie-only sessions (the shooter slot at Gilbert is included).');
 md.push('');
 
 fs.mkdirSync(outDir, { recursive: true });
 const mdPath = path.join(outDir, `sticktime-${start}.md`);
 const csvPath = path.join(outDir, `sticktime-${start}.csv`);
 fs.writeFileSync(mdPath, md.join('\n'), 'utf8');
-fs.writeFileSync(csvPath, toCsv([...main, ...notOpen]), 'utf8');
+fs.writeFileSync(csvPath, toCsv([...main, ...clinics, ...notOpen]), 'utf8');
 log(`Wrote ${mdPath}`);
 log(`Wrote ${csvPath}`);
-log(`Wrote ${writeCalendar(outDir, { sessions: [...main, ...notOpen], generatedAt: nowLocal, start, end, kidAge, gaps })}`);
-log(`${main.length} sessions open/unclear, ${notOpen.length} not open (appendix).`);
+log(`Wrote ${writeCalendar(outDir, { sessions: [...main, ...clinics, ...notOpen], generatedAt: nowLocal, start, end, kidAge, gaps, school })}`);
+log(`${main.length} open-ice sessions open/unclear (${makeable.length} outside school hours and buffer), ${clinics.length} clinic/camp sessions, ${notOpen.length} not open (appendix).`);
 
 if (printDays > 0) {
   const cutoff = addDays(today, printDays - 1);

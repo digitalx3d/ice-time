@@ -1,11 +1,11 @@
-// AZ Ice (Gilbert and Arcadia) run on DaySmart Recreation "Dash".
+// AZ Ice (Gilbert, Arcadia and Peoria) run on DaySmart Recreation "Dash".
 // The Dash web app is a single-page app that reads a public JSON:API at
 // api.daysmartrecreation.com/v1. We read the same endpoints directly; no login needed.
 //
 // Note: azice.com, azicegilbert.com and azicearcadia.com (the WordPress marketing sites)
 // refuse automated connections, but the booking data does not live there anyway.
 
-import { fetchJson, dayName, prettyTime, stripHtml, eligibility } from '../lib.mjs';
+import { fetchJson, dayName, prettyTime, stripHtml, eligibility, seriesText } from '../lib.mjs';
 
 const API = 'https://api.daysmartrecreation.com/v1';
 const APP = 'https://apps.daysmartrecreation.com/dash/x/#/online';
@@ -13,11 +13,13 @@ const APP = 'https://apps.daysmartrecreation.com/dash/x/#/online';
 export const DAYSMART_RINKS = [
   { company: 'azice', facilityId: 2, rink: 'AZ Ice Gilbert', phone: '480-503-7080' },
   { company: 'azice', facilityId: 3, rink: 'AZ Ice Arcadia', phone: '602-957-9966' },
+  { company: 'azice', facilityId: 1, rink: 'AZ Ice Peoria', phone: '623-334-1200' },
 ];
 
-// Event types worth pulling: k = "Camp" (AZ Ice books stick time, freestyle and pickup
-// under this), 13 = "Stick & Puck", 19 = "Pick Up Hockey", 9 = legacy "Sticktime".
-const EVENT_TYPES = ['k', '13', '19', '9'];
+// Event types worth pulling: k = "Camp" (AZ Ice books stick time, freestyle, pickup and real
+// camps under this), 13 = "Stick & Puck", 19 = "Pick Up Hockey", 9 = legacy "Sticktime",
+// c = "Class", 16 = "SRR Camp", 17 = "AZ Ice Academy" (the last three for clinics and camps).
+const EVENT_TYPES = ['k', '13', '19', '9', 'c', '16', '17'];
 
 // What counts as open-practice ice. Matched against the program (team) name.
 const INCLUDE = [
@@ -31,12 +33,23 @@ const INCLUDE = [
 // Coached or structured sessions are out, even if the name also matches above.
 const EXCLUDE = /clinic|class|camp|lesson|learn|power skat|skills(?!.*shooters)|freestyle|figure|coaches corner/i;
 
+// Clinics and camps (shown behind the page's "Show clinics and camps" toggle). Hockey skill
+// sessions only: learn to skate and its hockey track (Hockey 1-4, Hockey Tots, Learn to Play,
+// Mini Mites), figure skating, adult classes, homeschool programs, goalie-only sessions and
+// Coaches Corner (private lessons) stay out.
+const CLINIC_INCLUDE = /skills|drills|clinic|camp|power\s*skat|shooting|stickhandl|academy|development/i;
+const CLINIC_EXCLUDE =
+  /learn|lts|try hockey|mini mite|cubs|\btots?\b|snowplow|basic \d|free\s*skate|freestyle|figure|ballet|jump|spin|artistry|dance|adult|homeschool|goalie|coaches corner|hockey skating skills \d|hockey \d|intro|parent|ice breakers|show/i;
+
 function classify(name) {
   if (!name) return null;
   const hit = INCLUDE.find((x) => x.re.test(name));
-  if (!hit) return null;
-  if (EXCLUDE.test(name) && !/shooters/i.test(name)) return null;
-  return hit.type;
+  if (hit && !(EXCLUDE.test(name) && !/shooters/i.test(name))) return { type: hit.type, kind: 'open' };
+  if (CLINIC_INCLUDE.test(name) && !CLINIC_EXCLUDE.test(name)) {
+    const kind = /camp|skills\s*(?:&|and)\s*drills/i.test(name) ? 'camp' : 'clinic';
+    return { type: kind === 'camp' ? 'Hockey camp' : 'Hockey clinic', kind };
+  }
+  return null;
 }
 
 async function fetchAllEvents({ company, facilityIds, start, end, log }) {
@@ -90,8 +103,9 @@ export async function scrapeDaySmart({ start, end, today, nowLocal, kidAge, log 
       const team = get('teams', ev.relationships?.homeTeam?.data?.id);
       const summary = get('event-summaries', ev.id);
       const name = team?.name || summary?.name || a.desc || '';
-      const type = classify(name);
-      if (!type) continue;
+      const cls = classify(name);
+      if (!cls) continue;
+      const { type, kind } = cls;
       if (a.end <= nowLocal) continue; // already over
 
       const resource = get('resources', a.resource_id);
@@ -160,6 +174,8 @@ export async function scrapeDaySmart({ start, end, today, nowLocal, kidAge, log 
         [team?.best_description, league?.description, season?.description].filter(Boolean).join(' '),
       );
       notes.push(...compactRules(desc));
+      if (/^mission\b/i.test(name)) notes.push('The name suggests it may be held for Mission AZ club players; check with the rink before booking');
+      if (kind !== 'open') notes.push(...compactClinic(desc));
       if (/shooters/i.test(name)) notes.push('Shooters for the goalie clinic; goalies sign up for the clinic separately ($17.50)');
       if (bookableOnline) notes.push('Pre-pay online with a DaySmart account; non-refundable');
 
@@ -170,6 +186,7 @@ export async function scrapeDaySmart({ start, end, today, nowLocal, kidAge, log 
         start: startT,
         end: endT,
         time: `${prettyTime(startT)}-${prettyTime(endT)}`,
+        kind,
         type,
         programName: name,
         ages: elig.label,
@@ -181,10 +198,41 @@ export async function scrapeDaySmart({ start, end, today, nowLocal, kidAge, log 
         notes: dedupe(notes).join('. ').replace(/\.\./g, '.'),
         source: 'daysmart',
         sourceId: ev.id,
+        teamId: ev.relationships?.homeTeam?.data?.id || name,
       });
     }
   }
+  addCampSeries(sessions);
   return { sessions, gaps: describeGaps(sessions, end) };
+}
+
+// A camp booked as one program over several days: tell the reader the date range. DaySmart
+// gives one price per program and does not say whether it is per day or for the whole camp.
+function addCampSeries(sessions) {
+  const groups = new Map();
+  for (const s of sessions) {
+    if (s.kind !== 'camp') continue;
+    const k = `${s.rink}|${s.teamId}`;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(s);
+  }
+  for (const list of groups.values()) {
+    const dates = list.map((s) => s.date);
+    const n = new Set(dates).size;
+    const price = list[0].price;
+    const total =
+      n > 1 && /^\$/.test(price)
+        ? `Price in the booking system: ${price}. It does not say whether that is per day or for the whole camp (${n} days at ${price} would be $${(n * Number(price.slice(1))).toFixed(2)})`
+        : '';
+    for (const s of list) s.series = seriesText(dates, total);
+  }
+}
+
+function compactClinic(desc) {
+  const out = [];
+  const m = desc.match(/(?:for|open to)\s+(intermediate[^.]*?players|all ages[^.]*?levels)/i);
+  if (m) out.push(m[0].replace(/^./, (c) => c.toUpperCase()));
+  return out;
 }
 
 // Turn the rink's free-text rules into short cues that fit in a table cell.
@@ -206,7 +254,7 @@ function dedupe(arr) {
 function describeGaps(sessions, end) {
   const gaps = [];
   for (const r of DAYSMART_RINKS) {
-    const mine = sessions.filter((s) => s.rink === r.rink && s.eligibility === 'open');
+    const mine = sessions.filter((s) => s.rink === r.rink && s.eligibility === 'open' && s.kind === 'open');
     const lastDate = mine.map((s) => s.date).sort().pop();
     if (!lastDate) gaps.push(`${r.rink}: no open-to-kids sessions found in the window.`);
     else if (lastDate < end)

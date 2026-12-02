@@ -11,25 +11,64 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { to24h, addDays } from './lib.mjs';
+import { to24h, addDays, loadSchoolCalendar } from './lib.mjs';
 
 export const CALENDAR_FILE = 'sticktime-calendar.html';
 
-// Rink keys drive colors, filters and short labels in the page.
+// Rink keys drive colors, filters and short labels in the page, in this order (nearest first).
+// Colors: each passes 4.5:1 with white text (detail header) and reads as its own hue next to
+// the others; every block also prints the rink's short name, so color is never the only cue.
+// Spare colors for rinks 8 to 10: #0369a1 (sky), #854d0e (brown), #475569 (slate).
 const RINKS = [
-  { key: 'gilbert', match: /gilbert/i, short: 'Gilbert', name: 'AZ Ice Gilbert', place: 'AZ Ice Gilbert, Gilbert, AZ' },
-  { key: 'arcadia', match: /arcadia/i, short: 'Arcadia', name: 'AZ Ice Arcadia', place: 'AZ Ice Arcadia, Phoenix, AZ' },
-  {
-    key: 'tempe',
-    match: /tempe|iceplex|mullett/i,
-    short: 'Tempe',
-    name: 'Mountain America Community Iceplex (Tempe)',
-    place: 'Mountain America Community Iceplex, Tempe, AZ',
-  },
+  { key: 'chandler', color: '#6d28d9', match: /chandler/i, short: 'Chandler', name: 'Ice Den Chandler', place: 'Ice Den Chandler, 7225 W Harrison St, Chandler, AZ' },
+  { key: 'tempe', color: '#0f766e', match: /tempe|iceplex|mullett/i, short: 'Tempe', name: 'Mountain America Community Iceplex (Tempe)', place: 'Mountain America Community Iceplex, Tempe, AZ' },
+  { key: 'arcadia', color: '#b45309', match: /arcadia/i, short: 'Arcadia', name: 'AZ Ice Arcadia', place: 'AZ Ice Arcadia, Phoenix, AZ' },
+  { key: 'mesa', color: '#3f6212', match: /mesa|coyotes community/i, short: 'Mesa', name: 'Coyotes Community Ice Center (Mesa)', place: 'Coyotes Community Ice Center, 140 N Country Club Dr, Mesa, AZ' },
+  { key: 'gilbert', color: '#1d4ed8', match: /gilbert/i, short: 'Gilbert', name: 'AZ Ice Gilbert', place: 'AZ Ice Gilbert, Gilbert, AZ' },
+  { key: 'scottsdale', color: '#be123c', match: /scottsdale/i, short: 'Scottsdale', name: 'Ice Den Scottsdale', place: 'Ice Den Scottsdale, 9375 E Bell Rd, Scottsdale, AZ' },
+  { key: 'peoria', color: '#a21caf', match: /peoria/i, short: 'Peoria', name: 'AZ Ice Peoria', place: 'AZ Ice Peoria, 15829 N 83rd Ave, Peoria, AZ' },
 ];
 
 function rinkKey(name) {
   return (RINKS.find((r) => r.match.test(name)) || { key: 'other' }).key;
+}
+
+// Light tint of a rink color for block backgrounds (mixed with white).
+function tint(hex, amount = 0.2) {
+  const n = parseInt(hex.slice(1), 16);
+  const mix = (c) => Math.round(c * amount + 255 * (1 - amount));
+  return '#' + [n >> 16, (n >> 8) & 255, n & 255].map((c) => mix(c).toString(16).padStart(2, '0')).join('');
+}
+
+function rinkCss() {
+  return RINKS.map((r) => `--${r.key}:${r.color};--${r.key}-bg:${tint(r.color)};`).join('');
+}
+
+/**
+ * Does a session clash with school? '' = no, 'during' = overlaps school hours,
+ * 'close' = outside school hours but inside the travel buffer before the bell or after release.
+ * opts.during switches the check on; opts.close adds the buffer. Weekends, breaks and holidays
+ * never clash. All-day entries count as the whole day.
+ *
+ * Written in plain old JavaScript on purpose: the page embeds this exact function's source
+ * (schoolConflict.toString()), so run.mjs counts and the page filters can never disagree.
+ */
+export function schoolConflict(s, school, opts) {
+  if (!school || !opts || !opts.during) return '';
+  var d = s.date, i, start = null, end = null;
+  for (i = 0; i < school.noSchool.length; i++) if (d >= school.noSchool[i].from && d <= school.noSchool[i].to) return '';
+  for (i = 0; i < school.shortDays.length; i++) if (school.shortDays[i].date === d) { start = school.shortDays[i].start; end = school.shortDays[i].end; }
+  if (start === null) {
+    var wd = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][new Date(d + 'T00:00:00Z').getUTCDay()];
+    if (school.normalDays.weekdays.indexOf(wd) < 0) return '';
+    start = school.normalDays.start; end = school.normalDays.end;
+  }
+  function m(t) { var p = t.split(':'); return Number(p[0]) * 60 + Number(p[1]); }
+  var a = s.start ? m(s.start) : 0, b = s.end ? m(s.end) : 24 * 60;
+  var ss = m(start), se = m(end), buf = Number(school.bufferMinutes) || 0;
+  if (a < se && b > ss) return 'during';
+  if (opts.close && a < se + buf && b > ss - buf) return 'close';
+  return '';
 }
 
 // "6:30am-7:30am" -> { start: "06:30", end: "07:30" }
@@ -47,16 +86,20 @@ function addMinutes(hhmm, n) {
 // Session objects from the scrapers (or rows rebuilt from the CSV) to the compact shape the page uses.
 export function toCalendarRows(sessions) {
   return sessions.map((s, i) => {
+    const allDay = s.allDay === true || /^all day$/i.test(String(s.time || '').trim());
     const range = splitTimeRange(s.time);
-    const start = s.start || range.start;
-    const end = s.end || range.end || addMinutes(start, 60);
+    const start = allDay ? '' : s.start || range.start;
+    const end = allDay ? '' : s.end || range.end || addMinutes(start, 60);
     return {
-      id: `${s.source || 'row'}-${s.sourceId || i}-${s.date}-${start}`.replace(/[^A-Za-z0-9_.-]/g, '_'),
+      id: `${s.source || 'row'}-${s.sourceId || i}-${s.date}-${start || 'allday'}`.replace(/[^A-Za-z0-9_.-]/g, '_'),
       rink: s.rink,
       rk: rinkKey(s.rink),
       date: s.date,
       start,
       end,
+      allDay,
+      kind: s.kind === 'clinic' || s.kind === 'camp' ? s.kind : 'open',
+      series: s.series || '',
       type: s.type,
       program: s.programName || '',
       ages: String(s.ages || '').replace(/^(YES|NO|UNCLEAR):\s*/, ''),
@@ -70,19 +113,22 @@ export function toCalendarRows(sessions) {
   });
 }
 
-export function buildCalendarHtml({ sessions, generatedAt, start, end, kidAge = 13, gaps = [] }) {
+export function buildCalendarHtml({ sessions, generatedAt, start, end, kidAge = 13, gaps = [], school = null }) {
   const payload = {
     generatedAt, // "YYYY-MM-DDTHH:MM:SS" Arizona local
     start,
     end,
     kidAge,
     gaps,
+    school,
     rinks: RINKS.map(({ key, short, name, place }) => ({ key, short, name, place })),
     sessions: toCalendarRows(sessions),
   };
   // Keep "</script>" and friends from ever closing the data block early.
   const json = JSON.stringify(payload).replace(/</g, '\\u003c').replace(/\u2028|\u2029/g, ' ');
-  return TEMPLATE.replace('/*__DATA__*/', () => json);
+  return TEMPLATE.replace('/*__RINK_CSS__*/', () => rinkCss())
+    .replace('/*__SCHOOL_FN__*/', () => schoolConflict.toString())
+    .replace('/*__DATA__*/', () => json);
 }
 
 export function writeCalendar(outDir, opts) {
@@ -129,10 +175,14 @@ function sessionsFromCsv(file) {
     url: col('Booking URL'),
     notes: col('Notes'),
     eligibility: col('Eligibility status'),
+    kindLabel: col('Kind'),
+    series: col('Camp or package'),
+    programName: col('Program'),
   };
   return body.map((r) => {
     const s = Object.fromEntries(Object.entries(idx).map(([k, i]) => [k, i > -1 ? r[i] : '']));
-    s.urlLabel = /event-registration|\/products\//.test(s.url) ? 'Book' : /calendar/.test(s.url) ? 'View on calendar' : 'Session page';
+    s.kind = /clinic/i.test(s.kindLabel) ? 'clinic' : /camp/i.test(s.kindLabel) ? 'camp' : 'open';
+    s.urlLabel = /event-registration|\/products\/|register\/form/.test(s.url) ? 'Book' : /calendar/.test(s.url) ? 'View on calendar' : 'Session page';
     return s;
   });
 }
@@ -148,9 +198,7 @@ const TEMPLATE = String.raw`<!doctype html>
 <meta name="robots" content="noindex, nofollow">
 <style>
 :root{
-  --gilbert:#1d4ed8; --gilbert-bg:#dbe5ff;
-  --arcadia:#b45309; --arcadia-bg:#fde8cf;
-  --tempe:#0f766e;  --tempe-bg:#ccf0ea;
+  /*__RINK_CSS__*/
   --other:#4b5563;  --other-bg:#e5e7eb;
   --ink:#111827; --muted:#4b5563; --line:#e5e7eb; --line-strong:#d1d5db;
   --bg:#ffffff; --panel:#f9fafb; --today:#fff7d6; --now:#dc2626; --focus:#2563eb;
@@ -176,12 +224,27 @@ h1{font-size:17px;margin:0 8px 0 0;white-space:nowrap}
 .seg{display:inline-flex;border:1px solid var(--line-strong);border-radius:8px;overflow:hidden;margin-left:auto}
 .seg button{border:0;background:#fff;padding:6px 14px;min-height:36px;cursor:pointer}
 .seg button[aria-pressed="true"]{background:var(--ink);color:#fff}
-.filters{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:8px;align-items:center;font-size:14px}
+.fbox{margin-top:8px;font-size:14px}
+.fbox>summary{cursor:pointer;min-height:36px;display:flex;align-items:center;gap:8px;font-weight:600;list-style:none;
+  border:1px solid var(--line-strong);border-radius:8px;padding:6px 12px}
+.fbox>summary::-webkit-details-marker{display:none}
+.fbox>summary::after{content:"";margin-left:auto;width:8px;height:8px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:rotate(45deg) translateY(-2px)}
+.fbox[open]>summary::after{transform:rotate(-135deg) translateY(-2px)}
+.fsum-sub{font-weight:400;color:var(--muted)}
+.filters{display:flex;flex-wrap:wrap;gap:2px 16px;align-items:center;margin-top:6px}
 .filters label{display:inline-flex;align-items:center;gap:6px;cursor:pointer;min-height:32px}
-.filters input{width:18px;height:18px;margin:0;accent-color:var(--ink)}
-.sw{width:14px;height:14px;border-radius:4px;display:inline-block}
+.filters input{width:18px;height:18px;margin:0;accent-color:var(--ink);flex:none}
+.filters .lbl{white-space:nowrap}
+.sw{width:14px;height:14px;border-radius:4px;display:inline-block;flex:none}
 .count{color:var(--muted)}
-.adult-toggle{margin-left:auto}
+.quick{display:inline-flex;gap:6px}
+.quick .btn{min-height:32px;padding:3px 10px;font-size:13px}
+.toggles{border-top:1px solid var(--line);padding-top:4px}
+.toggles .lbl{white-space:normal}
+.toggles label.sub{padding-left:24px}
+.toggles label[aria-disabled="true"]{opacity:.5;cursor:default}
+.hiddennote{margin-top:6px;font-size:13px;color:var(--muted)}
+.hiddennote:empty{display:none}
 .banner{margin-top:8px;padding:8px 10px;border-radius:8px;background:#fef3c7;color:#78350f;font-size:14px}
 
 main{flex:1;min-height:0;overflow:auto;position:relative;-webkit-overflow-scrolling:touch}
@@ -212,6 +275,14 @@ main{flex:1;min-height:0;overflow:auto;position:relative;-webkit-overflow-scroll
 .ev .t{font-weight:700;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ev .s{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ev.adult{background:repeating-linear-gradient(135deg,#eef0f3 0 6px,#e4e7eb 6px 12px);color:#4b5563;border-left-color:#9ca3af}
+/* Clinics and camps: white card with a dashed outline in the rink color, plus a label pill. */
+.ev.coached,.chip.coached{background:#fff;box-shadow:inset 0 0 0 2px var(--cbg);outline:1.5px dashed var(--c);outline-offset:-2px}
+.pill{display:inline-block;font-size:10px;font-weight:700;letter-spacing:.02em;line-height:1;padding:2px 5px;border-radius:999px;background:var(--c);color:#fff;
+  margin-right:4px;vertical-align:1px}
+.wk .adc{position:sticky;left:0;z-index:2;background:var(--bg);font-size:11px;color:var(--muted);text-align:right;padding:4px 6px 4px 0;border-bottom:1px solid var(--line-strong)}
+.wk .ad{border-left:1px solid var(--line);border-bottom:1px solid var(--line-strong);padding:3px;display:flex;flex-direction:column;gap:3px;min-width:0}
+/* width 0 plus min-width 100%: long camp names fill the day but never widen its column. */
+.wk .ad .chip{font-size:11px;width:0;min-width:100%}
 .ev.past{opacity:.5}
 .ev.full .sp{color:#b91c1c;font-weight:700}
 .empty{position:sticky;left:0;padding:24px;color:var(--muted)}
@@ -233,6 +304,7 @@ main{flex:1;min-height:0;overflow:auto;position:relative;-webkit-overflow-scroll
 .mo .dots{display:none;gap:3px;flex-wrap:wrap}
 .mo .dots i{width:8px;height:8px;border-radius:50%;background:var(--c)}
 .mo .dots i.adult{background:#9ca3af}
+.mo .dots i.coached{background:#fff;box-shadow:inset 0 0 0 2px var(--c)}
 .chip{border:0;border-left:3px solid var(--c);background:var(--cbg);border-radius:4px;padding:2px 5px;font-size:12px;text-align:left;cursor:pointer;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;color:var(--ink)}
 .chip.adult{background:#eceef1;color:#4b5563;border-left-color:#9ca3af}
@@ -253,6 +325,8 @@ dialog::backdrop{background:rgba(17,24,39,.45)}
 .d-rink{font-size:14px;font-weight:600;opacity:.95}
 .d-head h2{margin:2px 0 0;font-size:22px;line-height:1.2}
 .d-when{margin-top:4px;font-size:15px}
+.d-kind{display:inline-block;margin-top:6px;font-size:12px;font-weight:700;padding:2px 8px;border-radius:999px;background:#fff;color:var(--c)}
+.warn.school{background:#fef3c7;color:#78350f}
 .d-close{position:absolute;top:8px;right:8px;width:40px;height:40px;border-radius:50%;border:0;background:rgba(255,255,255,.18);color:#fff;font-size:22px;cursor:pointer}
 .d-close:hover{background:rgba(255,255,255,.3)}
 .d-body{padding:14px 18px 18px}
@@ -279,8 +353,9 @@ dd.full{color:#b91c1c}
   .seg{order:2;margin-left:auto}
   .nav{order:3;flex-basis:100%}
   .range{min-width:0;font-size:14px}
-  .filters{gap:2px 12px;font-size:13px}
-  .adult-toggle{margin-left:0}
+  .rinkf{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 10px;font-size:13px}
+  .rinkf .quick{grid-column:1/-1}
+  .toggles{font-size:13px;display:grid;grid-template-columns:1fr}
   .mo .cell{min-height:64px;padding:3px}
   .mo .chip,.mo .more{display:none}
   .mo .dots{display:flex}
@@ -305,7 +380,12 @@ dd.full{color:#b91c1c}
       <button type="button" id="monthBtn" aria-pressed="false">Month</button>
     </div>
   </div>
-  <div class="filters" id="filters" role="group" aria-label="Rinks"></div>
+  <details class="fbox" id="fbox" open>
+    <summary><span>Filters</span> <span class="fsum-sub" id="fsum"></span></summary>
+    <div class="filters rinkf" id="rinkFilters" role="group" aria-label="Rinks"></div>
+    <div class="filters toggles" id="toggles" role="group" aria-label="What to show"></div>
+  </details>
+  <div class="hiddennote" id="hiddenNote" aria-live="polite"></div>
   <div class="banner" id="banner" hidden></div>
 </header>
 <main id="main" tabindex="-1"></main>
@@ -345,22 +425,36 @@ var NOW = azNow(), TODAY = NOW.slice(0,10), NOW_MIN = mins(NOW.slice(11,16));
 var STALE_DAYS = 5;
 
 // ---------- data prep ----------
+// School check, shared with run.mjs (same function, embedded at build time).
+var schoolConflict = /*__SCHOOL_FN__*/;
+
 var S = D.sessions.map(function(s){
   s.adult = s.elig === 'not-open';
-  s.past = s.date < TODAY || (s.date === TODAY && mins(s.end) <= NOW_MIN);
+  s.kind = s.kind || 'open';
+  s.coached = s.kind !== 'open';
+  s.past = s.date < TODAY || (s.date === TODAY && !s.allDay && mins(s.end) <= NOW_MIN);
   s.title = titleFor(s);
   s.noOnline = /no online sign-up/i.test(s.notes);
   var ph = s.notes.match(/\(?\b(\d{3})\)?[-. ]?(\d{3})-(\d{4})\b/);
   s.phone = ph ? ph[1] + '-' + ph[2] + '-' + ph[3] : '';
   var sp = s.spots.match(/^(\d+) of (\d+)/);
   s.full = (sp && +sp[1] === 0) || /full/i.test(s.spots);
+  // What the school filters would say with both switches on: '' | 'during' | 'close'.
+  s.school = schoolConflict(s, D.school, { during: true, close: true });
   return s;
 });
 function shortPrice(p){ return (p || '').replace(/\.00$/, ''); }
+var KIND_LABEL = { clinic: 'Clinic', camp: 'Camp' };
+function cleanProgram(p){
+  return (p || '').replace(/^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{4}\s*-\s*/i, '')
+    .replace(/^\d{4}\s+/, '').replace(/\s+/g, ' ').trim();
+}
 function titleFor(s){
+  if (s.kind !== 'open') return cleanProgram(s.program) || s.type || KIND_LABEL[s.kind];
   var t = s.type || 'Session';
   if (/shooter/i.test(t)) return 'Shooters ' + shortPrice(s.price);
   if (/stick and puck/i.test(t)) return 'Stick and puck';
+  if (/^youth stick time/i.test(t)) return 'Youth stick time';
   if (/^stick time/i.test(t)) return 'Stick time';
   if (/pickup|open hockey/i.test(t)) return 'Open hockey';
   if (/flow hockey/i.test(t)) return 'Flow hockey';
@@ -380,10 +474,11 @@ var LAST = D.end || allDates[allDates.length-1] || TODAY;
 if (allDates.length && allDates[allDates.length-1] > LAST) LAST = allDates[allDates.length-1];
 
 // Hour span of the grid: earliest start to latest end across everything, so toggling never reflows.
+var TIMED = S.filter(function(s){ return !s.allDay; });
 var minM = 6*60, maxM = 22*60;
-if (S.length){
-  minM = Math.min.apply(null, S.map(function(s){ return mins(s.start); }));
-  maxM = Math.max.apply(null, S.map(function(s){ return mins(s.end); }));
+if (TIMED.length){
+  minM = Math.min.apply(null, TIMED.map(function(s){ return mins(s.start); }));
+  maxM = Math.max.apply(null, TIMED.map(function(s){ return mins(s.end); }));
 }
 var H0 = Math.max(0, Math.floor(minM/60)), H1 = Math.min(24, Math.ceil(maxM/60));
 if (H1 - H0 < 6) H1 = Math.min(24, H0 + 6);
@@ -395,44 +490,131 @@ var store = {
 };
 var state = {
   view: store.get('view', 'week'),
-  rinks: store.get('rinks', { gilbert: true, arcadia: true, tempe: true, other: true }),
+  rinks: store.get('rinks', {}),            // missing key = shown, so new rinks start switched on
   adult: store.get('adult', false),
+  clinics: store.get('clinics', false),
+  schoolDuring: store.get('schoolDuring', true),
+  schoolClose: store.get('schoolClose', true),
   anchor: TODAY < FIRST ? FIRST : TODAY > LAST ? LAST : TODAY
 };
 if (state.view !== 'week' && state.view !== 'month') state.view = 'week';
+if (!state.rinks || typeof state.rinks !== 'object') state.rinks = {};
 
-function visible(s){ return state.rinks[s.rk] !== false && (state.adult || !s.adult); }
+// Hidden by a school switch right now?
+function schoolHidden(s){
+  if (!D.school || !state.schoolDuring || !s.school) return false;
+  return s.school === 'during' || state.schoolClose;
+}
+// Everything except the school switches (used for counting what those switches hide).
+function passesOther(s, ignoreRink){
+  return (ignoreRink || state.rinks[s.rk] !== false) && (state.adult || !s.adult) && (state.clinics || !s.coached);
+}
+function visible(s){ return passesOther(s) && !schoolHidden(s); }
 
 // ---------- filters / legend ----------
+var RINK_LIST = D.rinks.concat([{ key: 'other', short: 'Other' }]).filter(function(r){
+  return S.some(function(s){ return s.rk === r.key; });
+});
+var countEls = {};
+function el0(tag, cls, text){ var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function checkbox(labelText, checked, onChange, opts){
+  opts = opts || {};
+  var lab = el0('label', opts.cls || null);
+  var cb = el0('input'); cb.type = 'checkbox'; cb.checked = checked;
+  cb.addEventListener('change', function(){ onChange(cb.checked); });
+  lab.append(cb);
+  if (opts.swatch){ var sw = el0('span', 'sw'); sw.style.background = 'var(--' + opts.swatch + ')'; lab.append(sw); }
+  lab.append(el0('span', 'lbl', labelText));
+  if (opts.count){ var c = el0('span', 'count'); lab.append(c); countEls[opts.count] = c; }
+  return { label: lab, input: cb };
+}
+var rinkBoxes = {}, closeBox = null;
 function buildFilters(){
-  var box = $('filters'); box.textContent = '';
-  var present = {}; S.forEach(function(s){ if (!s.adult) present[s.rk] = (present[s.rk]||0) + 1; else present[s.rk] = present[s.rk] || 0; });
-  D.rinks.concat([{ key: 'other', short: 'Other' }]).forEach(function(r){
-    if (!(r.key in present)) return;
-    var lab = document.createElement('label');
-    var cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = state.rinks[r.key] !== false;
-    cb.addEventListener('change', function(){ state.rinks[r.key] = cb.checked; store.set('rinks', state.rinks); render(); });
-    var sw = document.createElement('span'); sw.className = 'sw'; sw.style.background = 'var(--' + r.key + ')';
-    var t = document.createElement('span'); t.textContent = r.short;
-    var c = document.createElement('span'); c.className = 'count'; c.textContent = '(' + present[r.key] + ')';
-    c.title = present[r.key] + ' sessions the boys can join';
-    lab.append(cb, sw, t, c); box.append(lab);
+  var box = $('rinkFilters'); box.textContent = '';
+  RINK_LIST.forEach(function(r){
+    var c = checkbox(r.short, state.rinks[r.key] !== false, function(v){ state.rinks[r.key] = v; store.set('rinks', state.rinks); render(); },
+      { swatch: r.key, count: r.key });
+    rinkBoxes[r.key] = c.input; box.append(c.label);
   });
-  var lab = document.createElement('label'); lab.className = 'adult-toggle';
-  var cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = state.adult;
-  cb.addEventListener('change', function(){ state.adult = cb.checked; store.set('adult', state.adult); render(); });
-  var t = document.createElement('span');
-  var n = S.filter(function(s){ return s.adult; }).length;
-  t.textContent = 'Show adult-only (' + n + ')';
-  lab.append(cb, t); box.append(lab);
+  var quick = el0('span', 'quick');
+  [['All rinks', true], ['None', false]].forEach(function(p){
+    var b = el0('button', 'btn', p[0]); b.type = 'button';
+    b.addEventListener('click', function(){
+      RINK_LIST.forEach(function(r){ state.rinks[r.key] = p[1]; rinkBoxes[r.key].checked = p[1]; });
+      store.set('rinks', state.rinks); render();
+    });
+    quick.append(b);
+  });
+  box.append(quick);
+
+  var tg = $('toggles'); tg.textContent = '';
+  if (D.school){
+    var during = checkbox('Hide sessions during school', state.schoolDuring, function(v){
+      state.schoolDuring = v; store.set('schoolDuring', v); syncClose(); render();
+    });
+    closeBox = checkbox('Hide sessions too close to school (' + D.school.bufferMinutes + ' minutes of travel)', state.schoolClose, function(v){
+      state.schoolClose = v; store.set('schoolClose', v); render();
+    }, { cls: 'sub' });
+    tg.append(during.label, closeBox.label);
+    syncClose();
+  }
+  var nCoached = S.filter(function(s){ return s.coached; }).length;
+  tg.append(checkbox('Show clinics and camps', state.clinics, function(v){ state.clinics = v; store.set('clinics', v); render(); },
+    { count: '_clinics' }).label);
+  tg.append(checkbox('Show adult-only', state.adult, function(v){ state.adult = v; store.set('adult', v); render(); },
+    { count: '_adult' }).label);
+  countEls._clinics.textContent = '(' + nCoached + ')';
+  countEls._adult.textContent = '(' + S.filter(function(s){ return s.adult; }).length + ')';
+
+  // Phones: start folded so the calendar gets the screen; wider screens: start open.
+  if (window.matchMedia && window.matchMedia('(max-width: 640px)').matches) $('fbox').open = false;
+}
+// "Too close" only makes sense on top of "during school", so it greys out when that is off.
+function syncClose(){
+  if (!closeBox) return;
+  closeBox.input.disabled = !state.schoolDuring;
+  closeBox.label.setAttribute('aria-disabled', String(!state.schoolDuring));
+}
+function updateCounts(){
+  var upcoming = S.filter(function(s){ return !s.past; });
+  RINK_LIST.forEach(function(r){
+    var n = upcoming.filter(function(s){ return s.rk === r.key && passesOther(s, true) && !schoolHidden(s); }).length;
+    countEls[r.key].textContent = '(' + n + ')';
+    countEls[r.key].title = n + ' upcoming sessions shown with the current switches';
+  });
+  var on = RINK_LIST.filter(function(r){ return state.rinks[r.key] !== false; }).length;
+  var hidden = upcoming.filter(function(s){ return passesOther(s) && schoolHidden(s); }).length;
+  var bits = [on + ' of ' + RINK_LIST.length + ' rinks'];
+  if (D.school) bits.push(state.schoolDuring ? 'school filters on' : 'school filters off');
+  if (state.clinics) bits.push('clinics shown');
+  $('fsum').textContent = bits.join(', ');
+  $('hiddenNote').textContent = hidden ? hidden + ' upcoming session' + (hidden === 1 ? ' is' : 's are') + ' hidden by the school filters.' : '';
 }
 
 // ---------- shared bits ----------
 function el(tag, cls, text){ var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
 function colorize(e, s){ e.style.setProperty('--c', 'var(--' + s.rk + ')'); e.style.setProperty('--cbg', 'var(--' + s.rk + '-bg)'); }
 function srExtra(s){
-  return el('span', 'sr', ', ' + [fmtLong(s.date), 'until ' + fmtTimeFull(s.end), s.adult ? 'adult only' : '', s.past ? 'already over' : '']
-    .filter(Boolean).join(', '));
+  return el('span', 'sr', ', ' + [fmtLong(s.date), s.allDay ? 'all day' : 'until ' + fmtTimeFull(s.end), s.adult ? 'adult only' : '',
+    s.coached ? KIND_LABEL[s.kind] : '', s.past ? 'already over' : ''].filter(Boolean).join(', '));
+}
+// Shared look for blocks and chips: rink color, adult stripes, clinic/camp outline and pill.
+function dress(e, s){
+  colorize(e, s);
+  if (s.adult) e.classList.add('adult');
+  if (s.coached) e.classList.add('coached');
+  if (s.past) e.classList.add('past');
+  if (s.full) e.classList.add('full');
+}
+function pill(s){ return s.coached ? el('span', 'pill', KIND_LABEL[s.kind]) : null; }
+function rinkShort(s){ return RINK[s.rk] ? RINK[s.rk].short : ''; }
+function chipFor(s, prefix){
+  var c = el('button', 'chip'); c.type = 'button'; dress(c, s);
+  var p = pill(s); if (p) c.append(p);
+  c.append(document.createTextNode(prefix + (s.adult ? 'Adult: ' : '') + s.title + ' ' + rinkShort(s)));
+  c.append(srExtra(s));
+  c.addEventListener('click', function(){ openDetail(s); });
+  return c;
 }
 function sessionsOn(date){ return S.filter(function(s){ return s.date === date && visible(s); }).sort(function(a,b){ return a.start < b.start ? -1 : a.start > b.start ? 1 : 0; }); }
 
@@ -457,26 +639,34 @@ function renderWeek(){
     sp.style.top = ((hr - H0) * 100 / (H1 - H0)) + '%';
     times.append(sp);
   }
-  grid.append(times);
   var shown = 0;
+  // Camps with no posted times get a row of their own under the day names.
+  var allDayByDay = days.map(function(day){ return sessionsOn(day).filter(function(s){ return s.allDay; }); });
+  if (allDayByDay.some(function(l){ return l.length; })){
+    grid.append(el('div', 'adc', 'All day'));
+    allDayByDay.forEach(function(list){
+      var cell = el('div', 'ad'); shown += list.length;
+      list.forEach(function(s){ cell.append(chipFor(s, '')); });
+      grid.append(cell);
+    });
+  }
+  grid.append(times);
   days.forEach(function(day){
     var col = el('div', 'col');
     if (day === TODAY) col.classList.add('is-today');
     if (day < FIRST || day > LAST) col.classList.add('out');
-    var list = sessionsOn(day); shown += list.length;
+    var list = sessionsOn(day).filter(function(s){ return !s.allDay; }); shown += list.length;
     layoutLanes(list).forEach(function(p){
       var s = p.s, b = el('button', 'ev');
-      b.type = 'button'; colorize(b, s);
-      if (s.adult) b.classList.add('adult');
-      if (s.past) b.classList.add('past');
-      if (s.full) b.classList.add('full');
+      b.type = 'button'; dress(b, s);
       var top = (mins(s.start) - H0*60) / 60, len = Math.max(20, mins(s.end) - mins(s.start)) / 60;
       b.style.top = 'calc(' + top + ' * var(--hour) + 1px)';
       b.style.height = 'calc(' + len + ' * var(--hour) - 2px)';
       b.style.left = 'calc(' + (p.lane / p.lanes * 100) + '% + 2px)';
       b.style.width = 'calc(' + (100 / p.lanes) + '% - 4px)';
-      b.append(el('span', 't', (s.adult ? 'Adult: ' : '') + s.title));
-      b.append(el('span', 's', fmtTime(s.start) + ' ' + (RINK[s.rk] ? RINK[s.rk].short : '')));
+      var t = el('span', 't'); var pl = pill(s); if (pl) t.append(pl);
+      t.append(document.createTextNode((s.adult ? 'Adult: ' : '') + s.title)); b.append(t);
+      b.append(el('span', 's', fmtTime(s.start) + ' ' + rinkShort(s)));
       var sl = spotsShort(s); if (sl) b.append(el('span', 's sp', sl));
       b.append(srExtra(s));
       b.addEventListener('click', function(){ openDetail(s); });
@@ -494,7 +684,7 @@ function renderWeek(){
   if (!shown){
     var any = S.some(function(s){ return s.date >= days[0] && s.date <= days[6]; });
     var msg = (days[6] < FIRST || days[0] > LAST) ? 'No data for this week. The scraper covered ' + fmtShort(FIRST) + ' to ' + fmtShort(LAST) + '.'
-      : any ? 'No sessions this week for the rinks you picked.'
+      : any ? 'No sessions this week with the current filters.' + (S.some(function(s){ return s.date >= days[0] && s.date <= days[6] && passesOther(s) && schoolHidden(s); }) ? ' Some are hidden by the school filters.' : '')
       : 'Nothing posted for this week yet. The rinks post next month around mid-month; re-run the scraper to pick it up.';
     main.append(el('div', 'weekmsg', msg));
   }
@@ -536,21 +726,13 @@ function renderMonth(){
       var dn = el('button', 'dnum'); dn.type = 'button';
       dn.append(el('span', null, String(d2(day).getUTCDate())));
       var dots = el('span', 'dots');
-      list.forEach(function(s){ var i = el('i', s.adult ? 'adult' : ''); colorize(i, s); dots.append(i); });
+      list.forEach(function(s){ var i = el('i', s.adult ? 'adult' : s.coached ? 'coached' : ''); colorize(i, s); dots.append(i); });
       dn.append(dots);
       dn.append(el('span', 'sr', ' ' + fmtLong(day) + ', ' + list.length + ' session' + (list.length === 1 ? '' : 's') + ', open this week'));
       dn.addEventListener('click', function(){ state.anchor = day; setView('week'); });
       cell.append(dn);
       var MAX = 4;
-      list.slice(0, MAX).forEach(function(s){
-        var c = el('button', 'chip'); c.type = 'button'; colorize(c, s);
-        if (s.adult) c.classList.add('adult');
-        if (s.past) c.classList.add('past');
-        c.textContent = fmtTime(s.start) + ' ' + (s.adult ? 'Adult: ' : '') + s.title + ' ' + (RINK[s.rk] ? RINK[s.rk].short : '');
-        c.append(srExtra(s));
-        c.addEventListener('click', function(){ openDetail(s); });
-        cell.append(c);
-      });
+      list.slice(0, MAX).forEach(function(s){ cell.append(chipFor(s, s.allDay ? '' : fmtTime(s.start) + ' ')); });
       if (list.length > MAX){
         var mo = el('button', 'more', '+' + (list.length - MAX) + ' more'); mo.type = 'button';
         mo.addEventListener('click', function(){ state.anchor = day; setView('week'); });
@@ -572,7 +754,8 @@ function openDetail(s){
   var head = el('div', 'd-head' + (s.adult ? ' adult' : ''));
   head.append(el('div', 'd-rink', s.rink));
   var h2 = el('h2', null, s.title); h2.id = 'dTitle'; head.append(h2);
-  head.append(el('div', 'd-when', fmtLong(s.date) + ', ' + fmtTimeFull(s.start) + ' to ' + fmtTimeFull(s.end)));
+  head.append(el('div', 'd-when', fmtLong(s.date) + ', ' + (s.allDay ? 'daily times are on the camp page' : fmtTimeFull(s.start) + ' to ' + fmtTimeFull(s.end))));
+  if (s.coached) head.append(el('span', 'd-kind', KIND_LABEL[s.kind]));
   var x = el('button', 'd-close', '\u00d7'); x.type = 'button'; x.setAttribute('aria-label', 'Close');
   x.addEventListener('click', function(){ dlg.close(); });
   head.append(x);
@@ -580,6 +763,8 @@ function openDetail(s){
 
   if (s.past) body.append(el('div', 'warn', 'This session has already happened.'));
   if (s.adult) body.append(el('div', 'warn', 'Not open to a ' + D.kidAge + '-year-old. Shown for reference.'));
+  if (s.school === 'during') body.append(el('div', 'warn school', s.allDay ? 'This camp day is a school day.' : 'This is during school hours.'));
+  if (s.school === 'close') body.append(el('div', 'warn school', 'This is less than ' + D.school.bufferMinutes + ' minutes from the school bell, so it means leaving class early or arriving late.'));
   if (s.noOnline){
     var co = el('div', 'callout');
     co.append(el('div', null, 'Online sign-up is off for this session.'));
@@ -595,6 +780,7 @@ function openDetail(s){
   row('Session', s.type + (s.program && s.program.toLowerCase() !== s.type.toLowerCase() ? ' (' + s.program + ')' : ''));
   row('Ages', s.ages);
   row('Price', s.price);
+  row(s.kind === 'camp' ? 'Camp dates' : 'Package', s.series);
   row('Spots left', s.spots ? (s.full ? s.spots + ' (full)' : s.spots) : '', s.full ? 'full' : '');
   body.append(dl);
   var notes = s.notes.split(/\.\s+/).map(function(n){ return n.replace(/\.$/, '').trim(); })
@@ -604,7 +790,8 @@ function openDetail(s){
   if (s.url){
     var book = el('a', 'book' + (s.noOnline ? ' alt' : ''));
     book.href = s.url; book.target = '_blank'; book.rel = 'noopener noreferrer';
-    book.textContent = s.noOnline ? 'Open the rink calendar' : /session page/i.test(s.urlLabel) ? 'Open the session page' : 'Book this session';
+    book.textContent = s.noOnline ? 'Open the rink calendar' : /session page/i.test(s.urlLabel) ? 'Open the session page'
+      : /camp's page|clinic page/i.test(s.urlLabel) ? 'Open the ' + (s.kind === 'camp' ? 'camp' : 'clinic') + ' page' : 'Book this session';
     body.append(book);
   }
   var adds = el('div', 'adds');
@@ -635,8 +822,8 @@ function fold(line){
   return out.join('\r\n ');
 }
 function describe(s){
-  return [s.rink, s.type, 'Ages: ' + s.ages, 'Price: ' + s.price, 'Spots left when pulled: ' + s.spots,
-    s.notes, s.url ? 'Book or check: ' + s.url : ''].filter(Boolean).join('\n');
+  return [s.rink, s.type, 'Ages: ' + s.ages, 'Price: ' + s.price, s.series ? (s.kind === 'camp' ? 'Camp dates: ' : 'Package: ') + s.series : '',
+    'Spots left when pulled: ' + s.spots, s.notes, s.url ? 'Book or check: ' + s.url : ''].filter(Boolean).join('\n');
 }
 function summary(s){ return s.title + ', ' + (RINK[s.rk] ? RINK[s.rk].short : s.rink); }
 function place(s){ return RINK[s.rk] ? RINK[s.rk].place : s.rink; }
@@ -649,8 +836,8 @@ function downloadIcs(s){
     'BEGIN:VEVENT',
     'UID:' + s.id + '@sticktime.local',
     'DTSTAMP:' + dtstamp,
-    'DTSTART;TZID=America/Phoenix:' + stamp(s.date, s.start),
-    'DTEND;TZID=America/Phoenix:' + stamp(s.date, s.end),
+    s.allDay ? 'DTSTART;VALUE=DATE:' + s.date.replace(/-/g, '') : 'DTSTART;TZID=America/Phoenix:' + stamp(s.date, s.start),
+    s.allDay ? 'DTEND;VALUE=DATE:' + addDays(s.date, 1).replace(/-/g, '') : 'DTEND;TZID=America/Phoenix:' + stamp(s.date, s.end),
     'SUMMARY:' + icsEsc(summary(s)),
     'LOCATION:' + icsEsc(place(s)),
     'DESCRIPTION:' + icsEsc(describe(s))
@@ -661,12 +848,12 @@ function downloadIcs(s){
   var blob = new Blob([text], { type: 'text/calendar;charset=utf-8' });
   var a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = ('sticktime-' + s.date + '-' + s.start.replace(':', '') + '-' + s.rk + '.ics');
+  a.download = ('sticktime-' + s.date + '-' + (s.allDay ? 'allday' : s.start.replace(':', '')) + '-' + s.rk + '.ics');
   document.body.append(a); a.click(); a.remove();
   setTimeout(function(){ URL.revokeObjectURL(a.href); }, 4000);
 }
 function googleLink(s){
-  var p = new URLSearchParams({ action: 'TEMPLATE', text: summary(s), dates: stamp(s.date, s.start) + '/' + stamp(s.date, s.end),
+  var p = new URLSearchParams({ action: 'TEMPLATE', text: summary(s), dates: s.allDay ? s.date.replace(/-/g, '') + '/' + addDays(s.date, 1).replace(/-/g, '') : stamp(s.date, s.start) + '/' + stamp(s.date, s.end),
     ctz: 'America/Phoenix', location: place(s), details: describe(s) });
   return 'https://calendar.google.com/calendar/render?' + p.toString();
 }
@@ -681,6 +868,16 @@ function buildFooter(){
     (age > STALE_DAYS ? ' (' + age + ' days ago)' : '') + '. ');
   f.append(txt);
   f.append(document.createTextNode('Covers ' + fmtShort(FIRST) + ' to ' + fmtShort(LAST) + '. Ages checked for a ' + D.kidAge + '-year-old. '));
+  if (D.school){
+    var sd = el('details'); sd.append(el('summary', null, 'How the school filters work'));
+    var su = el('ul'), sc = D.school, wd = sc.normalDays.weekdays;
+    su.append(el('li', null, 'School days: ' + wd[0] + ' to ' + wd[wd.length-1] + ', ' + fmtTimeFull(sc.normalDays.start) + ' to ' + fmtTimeFull(sc.normalDays.end) + '.'));
+    su.append(el('li', null, 'Travel and gear time: ' + sc.bufferMinutes + ' minutes before the morning bell and after release. "Too close to school" hides sessions inside that window.'));
+    sc.shortDays.forEach(function(x){ su.append(el('li', null, fmtShort(x.date) + ': ' + x.label + ', school ' + fmtTimeFull(x.start) + ' to ' + fmtTimeFull(x.end) + '.')); });
+    sc.noSchool.forEach(function(x){ su.append(el('li', null, x.label + ': ' + fmtShort(x.from) + (x.to !== x.from ? ' to ' + fmtShort(x.to) : '') + ', nothing hidden.')); });
+    su.append(el('li', null, 'Weekends are never hidden.'));
+    sd.append(su); f.append(sd); f.append(document.createTextNode(' '));
+  }
   if (D.gaps && D.gaps.length){
     var det = el('details'); det.append(el('summary', null, 'What this data misses'));
     var ul = el('ul'); D.gaps.forEach(function(x){ ul.append(el('li', null, x)); }); det.append(ul); f.append(det);
@@ -695,6 +892,7 @@ function setView(v){
 }
 function render(){
   if (state.view === 'month') renderMonth(); else renderWeek();
+  updateCounts();
 }
 function step(n){
   if (state.view === 'month'){
@@ -757,6 +955,7 @@ if (isMain) {
   const start = path.basename(csv).match(/(\d{4}-\d{2}-\d{2})/)[1];
   // Same default window as run.mjs (start plus 33 days), stretched if the CSV runs longer.
   const end = [addDays(start, 33), dates[dates.length - 1] || start].sort().pop();
-  const file = writeCalendar(path.dirname(csv), { sessions, generatedAt, start, end });
+  const school = loadSchoolCalendar(path.join(here, 'school-calendar.json'));
+  const file = writeCalendar(path.dirname(csv), { sessions, generatedAt, start, end, school });
   console.error(`Wrote ${file} (${sessions.length} sessions from ${path.basename(csv)})`);
 }
