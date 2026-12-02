@@ -1,0 +1,13 @@
+{
+  "name": "ice-time-scraper",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Consolidated stick time table for AZ Ice Gilbert, AZ Ice Arcadia and Mountain America Community Iceplex.",
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "scrape": "node run.mjs --print-days 14"
+  }
+}

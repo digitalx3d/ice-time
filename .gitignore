@@ -1,0 +1,6 @@
+# Allowlist: only the scraper and the cloud refresh are published.
+# Briefs, task boards, screenshots and local data stay on this PC.
+/*
+!/.gitignore
+!/.github/
+!/scraper/

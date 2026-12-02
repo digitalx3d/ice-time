@@ -1,0 +1,762 @@
+#!/usr/bin/env node
+// Builds data/sticktime-calendar.html: one self-contained page (no server, no internet needed)
+// that shows the scraped sessions on a week or month calendar.
+//
+// run.mjs calls writeCalendar() after every scrape, so the page refreshes itself weekly.
+// To rebuild the page from an existing CSV without scraping again:
+//
+//   node scraper/calendar.mjs                       (newest data/sticktime-*.csv)
+//   node scraper/calendar.mjs data/sticktime-2026-12-01.csv
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { to24h, addDays } from './lib.mjs';
+
+export const CALENDAR_FILE = 'sticktime-calendar.html';
+
+// Rink keys drive colors, filters and short labels in the page.
+const RINKS = [
+  { key: 'gilbert', match: /gilbert/i, short: 'Gilbert', name: 'AZ Ice Gilbert', place: 'AZ Ice Gilbert, Gilbert, AZ' },
+  { key: 'arcadia', match: /arcadia/i, short: 'Arcadia', name: 'AZ Ice Arcadia', place: 'AZ Ice Arcadia, Phoenix, AZ' },
+  {
+    key: 'tempe',
+    match: /tempe|iceplex|mullett/i,
+    short: 'Tempe',
+    name: 'Mountain America Community Iceplex (Tempe)',
+    place: 'Mountain America Community Iceplex, Tempe, AZ',
+  },
+];
+
+function rinkKey(name) {
+  return (RINKS.find((r) => r.match.test(name)) || { key: 'other' }).key;
+}
+
+// "6:30am-7:30am" -> { start: "06:30", end: "07:30" }
+function splitTimeRange(text) {
+  const [a, b] = String(text || '').split('-');
+  return { start: to24h(a || '') || '00:00', end: to24h(b || '') || null };
+}
+
+function addMinutes(hhmm, n) {
+  const [h, m] = hhmm.split(':').map(Number);
+  const t = Math.min(h * 60 + m + n, 23 * 60 + 59);
+  return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
+}
+
+// Session objects from the scrapers (or rows rebuilt from the CSV) to the compact shape the page uses.
+export function toCalendarRows(sessions) {
+  return sessions.map((s, i) => {
+    const range = splitTimeRange(s.time);
+    const start = s.start || range.start;
+    const end = s.end || range.end || addMinutes(start, 60);
+    return {
+      id: `${s.source || 'row'}-${s.sourceId || i}-${s.date}-${start}`.replace(/[^A-Za-z0-9_.-]/g, '_'),
+      rink: s.rink,
+      rk: rinkKey(s.rink),
+      date: s.date,
+      start,
+      end,
+      type: s.type,
+      program: s.programName || '',
+      ages: String(s.ages || '').replace(/^(YES|NO|UNCLEAR):\s*/, ''),
+      elig: s.eligibility || 'open',
+      price: s.price || '',
+      spots: s.spots || '',
+      url: /^https?:\/\//.test(s.url || '') ? s.url : '',
+      urlLabel: s.urlLabel || '',
+      notes: s.notes || '',
+    };
+  });
+}
+
+export function buildCalendarHtml({ sessions, generatedAt, start, end, kidAge = 13, gaps = [] }) {
+  const payload = {
+    generatedAt, // "YYYY-MM-DDTHH:MM:SS" Arizona local
+    start,
+    end,
+    kidAge,
+    gaps,
+    rinks: RINKS.map(({ key, short, name, place }) => ({ key, short, name, place })),
+    sessions: toCalendarRows(sessions),
+  };
+  // Keep "</script>" and friends from ever closing the data block early.
+  const json = JSON.stringify(payload).replace(/</g, '\\u003c').replace(/\u2028|\u2029/g, ' ');
+  return TEMPLATE.replace('/*__DATA__*/', () => json);
+}
+
+export function writeCalendar(outDir, opts) {
+  const file = path.join(outDir, CALENDAR_FILE);
+  fs.writeFileSync(file, buildCalendarHtml(opts), 'utf8');
+  return file;
+}
+
+// ---------- standalone: rebuild from a CSV ----------
+
+function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let cell = '';
+  let q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"' && text[i + 1] === '"') (cell += '"'), i++;
+      else if (c === '"') q = false;
+      else cell += c;
+    } else if (c === '"') q = true;
+    else if (c === ',') row.push(cell), (cell = '');
+    else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i + 1] === '\n') i++;
+      row.push(cell), rows.push(row), (row = []), (cell = '');
+    } else cell += c;
+  }
+  if (cell || row.length) row.push(cell), rows.push(row);
+  return rows.filter((r) => r.length > 1);
+}
+
+function sessionsFromCsv(file) {
+  const [header, ...body] = parseCsv(fs.readFileSync(file, 'utf8'));
+  const col = (name) => header.indexOf(name);
+  const idx = {
+    rink: col('Rink'),
+    date: col('Date'),
+    time: col('Start-End'),
+    type: col('Session type'),
+    ages: col('Ages / eligibility'),
+    price: col('Price'),
+    spots: col('Spots left'),
+    url: col('Booking URL'),
+    notes: col('Notes'),
+    eligibility: col('Eligibility status'),
+  };
+  return body.map((r) => {
+    const s = Object.fromEntries(Object.entries(idx).map(([k, i]) => [k, i > -1 ? r[i] : '']));
+    s.urlLabel = /event-registration|\/products\//.test(s.url) ? 'Book' : /calendar/.test(s.url) ? 'View on calendar' : 'Session page';
+    return s;
+  });
+}
+
+// ---------- the page ----------
+
+const TEMPLATE = String.raw`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Stick time calendar</title>
+<meta name="robots" content="noindex, nofollow">
+<style>
+:root{
+  --gilbert:#1d4ed8; --gilbert-bg:#dbe5ff;
+  --arcadia:#b45309; --arcadia-bg:#fde8cf;
+  --tempe:#0f766e;  --tempe-bg:#ccf0ea;
+  --other:#4b5563;  --other-bg:#e5e7eb;
+  --ink:#111827; --muted:#4b5563; --line:#e5e7eb; --line-strong:#d1d5db;
+  --bg:#ffffff; --panel:#f9fafb; --today:#fff7d6; --now:#dc2626; --focus:#2563eb;
+  --hour:56px; --timecol:52px; --daycol:minmax(118px,1fr);
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:var(--ink);background:var(--bg);
+  display:flex;flex-direction:column;height:100dvh;-webkit-text-size-adjust:100%}
+button,input{font:inherit;color:inherit}
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+.sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+
+header.top{padding:10px 14px 8px;border-bottom:1px solid var(--line);background:var(--bg)}
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px}
+h1{font-size:17px;margin:0 8px 0 0;white-space:nowrap}
+.nav{display:flex;align-items:center;gap:6px}
+.btn{border:1px solid var(--line-strong);background:#fff;color:var(--ink);border-radius:8px;padding:6px 12px;min-height:36px;cursor:pointer}
+.btn:hover{background:var(--panel)}
+.btn[disabled]{opacity:.4;cursor:default}
+.icon{width:36px;padding:0;font-size:18px;line-height:1}
+.range{font-weight:600;min-width:12ch}
+.seg{display:inline-flex;border:1px solid var(--line-strong);border-radius:8px;overflow:hidden;margin-left:auto}
+.seg button{border:0;background:#fff;padding:6px 14px;min-height:36px;cursor:pointer}
+.seg button[aria-pressed="true"]{background:var(--ink);color:#fff}
+.filters{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:8px;align-items:center;font-size:14px}
+.filters label{display:inline-flex;align-items:center;gap:6px;cursor:pointer;min-height:32px}
+.filters input{width:18px;height:18px;margin:0;accent-color:var(--ink)}
+.sw{width:14px;height:14px;border-radius:4px;display:inline-block}
+.count{color:var(--muted)}
+.adult-toggle{margin-left:auto}
+.banner{margin-top:8px;padding:8px 10px;border-radius:8px;background:#fef3c7;color:#78350f;font-size:14px}
+
+main{flex:1;min-height:0;overflow:auto;position:relative;-webkit-overflow-scrolling:touch}
+
+/* ---- week ---- */
+.wk{display:grid;grid-template-columns:var(--timecol) repeat(7,var(--daycol));min-width:max-content}
+.wk .corner{position:sticky;top:0;left:0;z-index:4;background:var(--bg);border-bottom:1px solid var(--line-strong)}
+.wk .dh{position:sticky;top:0;z-index:3;background:var(--bg);border-bottom:1px solid var(--line-strong);border-left:1px solid var(--line);
+  padding:6px 4px;text-align:center;font-size:13px;line-height:1.2}
+.wk .dh b{display:block;font-size:18px}
+.wk .dh.is-today{background:var(--today)}
+.wk .dh.is-today b{color:#b91c1c}
+.wk .dh.out{color:#6b7280}
+.wk .times{position:sticky;left:0;z-index:2;background:var(--bg);height:calc(var(--hours)*var(--hour))}
+.wk .times span{position:absolute;right:6px;transform:translateY(-50%);font-size:11px;color:var(--muted);white-space:nowrap}
+.wk .times span:first-child{transform:none}
+.wk .col{position:relative;height:calc(var(--hours)*var(--hour));border-left:1px solid var(--line);
+  background-image:repeating-linear-gradient(to bottom,var(--line) 0 1px,transparent 1px var(--hour))}
+.wk .col.is-today{background-color:#fffbea}
+.wk .col.out{background-color:#f3f4f6}
+.now{position:absolute;left:0;right:0;height:2px;background:var(--now);z-index:2;pointer-events:none}
+.now::before{content:"";position:absolute;left:-5px;top:-4px;width:10px;height:10px;border-radius:50%;background:var(--now)}
+
+.ev{position:absolute;z-index:1;border:0;display:flex;flex-direction:column;justify-content:flex-start;align-items:stretch;border-left:4px solid var(--c);background:var(--cbg);color:var(--ink);border-radius:6px;
+  padding:3px 5px;text-align:left;overflow:hidden;cursor:pointer;font-size:12px;line-height:1.25;box-shadow:0 0 0 1px #fff}
+.ev:hover{filter:brightness(.96);z-index:3}
+.ev:focus-visible{z-index:3}
+.ev .t{font-weight:700;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ev .s{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ev.adult{background:repeating-linear-gradient(135deg,#eef0f3 0 6px,#e4e7eb 6px 12px);color:#4b5563;border-left-color:#9ca3af}
+.ev.past{opacity:.5}
+.ev.full .sp{color:#b91c1c;font-weight:700}
+.empty{position:sticky;left:0;padding:24px;color:var(--muted)}
+.weekmsg{position:absolute;top:70px;left:50%;transform:translateX(-50%);z-index:3;background:#fff;border:1px solid var(--line-strong);
+  border-radius:10px;padding:10px 14px;color:var(--muted);font-size:14px;max-width:90%;text-align:center}
+
+/* ---- month ---- */
+.mo{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));border-top:1px solid var(--line)}
+.mo .wd{padding:6px;font-size:12px;font-weight:600;color:var(--muted);text-align:center;border-bottom:1px solid var(--line-strong);
+  position:sticky;top:0;background:var(--bg);z-index:2}
+.mo .cell{min-height:118px;border-right:1px solid var(--line);border-bottom:1px solid var(--line);padding:4px;display:flex;flex-direction:column;gap:3px;min-width:0}
+.mo .cell.other{background:var(--panel)}
+.mo .cell.out{background:#f3f4f6}
+.mo .cell.is-today{background:var(--today)}
+.mo .dnum{border:0;background:none;padding:2px 4px;border-radius:6px;text-align:left;cursor:pointer;font-weight:700;font-size:13px;
+  display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.mo .dnum:hover{background:#eef2ff}
+.mo .other .dnum{color:#6b7280}
+.mo .dots{display:none;gap:3px;flex-wrap:wrap}
+.mo .dots i{width:8px;height:8px;border-radius:50%;background:var(--c)}
+.mo .dots i.adult{background:#9ca3af}
+.chip{border:0;border-left:3px solid var(--c);background:var(--cbg);border-radius:4px;padding:2px 5px;font-size:12px;text-align:left;cursor:pointer;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;color:var(--ink)}
+.chip.adult{background:#eceef1;color:#4b5563;border-left-color:#9ca3af}
+.chip.past{opacity:.5}
+.more{border:0;background:none;color:var(--muted);font-size:12px;text-align:left;cursor:pointer;padding:0 5px}
+
+footer{border-top:1px solid var(--line);padding:6px 14px;font-size:12px;color:var(--muted);background:var(--bg)}
+footer .stale{color:#92400e;font-weight:600}
+footer details{display:inline}
+footer summary{display:inline;cursor:pointer;text-decoration:underline}
+footer ul{margin:6px 0;padding-left:18px;max-height:30vh;overflow:auto}
+
+/* ---- detail dialog ---- */
+dialog{border:0;padding:0;border-radius:14px;width:min(520px,calc(100vw - 24px));max-height:calc(100dvh - 24px);box-shadow:0 20px 60px rgba(0,0,0,.3)}
+dialog::backdrop{background:rgba(17,24,39,.45)}
+.d-head{background:var(--c);color:#fff;padding:14px 48px 12px 18px;position:relative}
+.d-head.adult{background:#4b5563}
+.d-rink{font-size:14px;font-weight:600;opacity:.95}
+.d-head h2{margin:2px 0 0;font-size:22px;line-height:1.2}
+.d-when{margin-top:4px;font-size:15px}
+.d-close{position:absolute;top:8px;right:8px;width:40px;height:40px;border-radius:50%;border:0;background:rgba(255,255,255,.18);color:#fff;font-size:22px;cursor:pointer}
+.d-close:hover{background:rgba(255,255,255,.3)}
+.d-body{padding:14px 18px 18px}
+.callout{background:#fff1e0;border:2px solid #b45309;color:#5b2a05;border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:15px}
+.callout a{color:#5b2a05;font-weight:800;font-size:18px;white-space:nowrap}
+.warn{background:#f3f4f6;border-radius:10px;padding:8px 12px;margin-bottom:12px;font-size:14px}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 14px;margin:0 0 14px}
+dt{color:var(--muted);font-size:14px}
+dd{margin:0;font-weight:600}
+dd.full{color:#b91c1c}
+.notes{margin:0 0 14px;padding-left:18px;font-size:14px;color:#374151}
+.notes li{margin:2px 0}
+.book{display:block;text-align:center;background:var(--ink);color:#fff;text-decoration:none;font-size:18px;font-weight:700;border-radius:10px;padding:14px;margin-bottom:10px}
+.book:hover{background:#000}
+.book.alt{background:#fff;color:var(--ink);border:2px solid var(--ink)}
+.adds{display:flex;gap:8px;flex-wrap:wrap}
+.adds .btn{flex:1 1 180px;text-align:center;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;min-height:44px}
+.fine{font-size:12px;color:var(--muted);margin:10px 0 0}
+
+@media (max-width:640px){
+  :root{--hour:52px;--timecol:44px;--daycol:minmax(104px,1fr)}
+  header.top{padding:8px 10px 6px}
+  h1{font-size:16px;flex:1}
+  .seg{order:2;margin-left:auto}
+  .nav{order:3;flex-basis:100%}
+  .range{min-width:0;font-size:14px}
+  .filters{gap:2px 12px;font-size:13px}
+  .adult-toggle{margin-left:0}
+  .mo .cell{min-height:64px;padding:3px}
+  .mo .chip,.mo .more{display:none}
+  .mo .dots{display:flex}
+  .mo .dnum{flex-direction:column;align-items:flex-start;width:100%;height:100%}
+  footer{padding:6px 10px}
+}
+@media print{header.top .nav,header.top .seg{display:none}main{overflow:visible}}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="bar">
+    <h1>Stick time calendar</h1>
+    <div class="nav">
+      <button class="btn" id="todayBtn" type="button">Today</button>
+      <button class="btn icon" id="prevBtn" type="button" aria-label="Previous week">&#8249;</button>
+      <button class="btn icon" id="nextBtn" type="button" aria-label="Next week">&#8250;</button>
+      <span class="range" id="rangeLabel" aria-live="polite"></span>
+    </div>
+    <div class="seg" role="group" aria-label="Calendar view">
+      <button type="button" id="weekBtn" aria-pressed="true">Week</button>
+      <button type="button" id="monthBtn" aria-pressed="false">Month</button>
+    </div>
+  </div>
+  <div class="filters" id="filters" role="group" aria-label="Rinks"></div>
+  <div class="banner" id="banner" hidden></div>
+</header>
+<main id="main" tabindex="-1"></main>
+<footer id="foot"></footer>
+
+<dialog id="dlg" aria-labelledby="dTitle"></dialog>
+
+<script id="data" type="application/json">/*__DATA__*/</script>
+<script>
+(function(){
+"use strict";
+var D = JSON.parse(document.getElementById('data').textContent);
+var RINK = {}; D.rinks.forEach(function(r){ RINK[r.key] = r; });
+var DAYS = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+var DAYS_LONG = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+var MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+var MONTHS_LONG = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+var $ = function(id){ return document.getElementById(id); };
+
+// ---------- dates (all as "YYYY-MM-DD" strings, Arizona local, UTC-7 all year) ----------
+function azNow(){ return new Date(Date.now() - 7*3600*1000).toISOString(); }
+function d2(iso){ return new Date(iso + 'T00:00:00Z'); }
+function iso(d){ return d.toISOString().slice(0,10); }
+function addDays(s, n){ var d = d2(s); d.setUTCDate(d.getUTCDate()+n); return iso(d); }
+function weekStart(s){ return addDays(s, -d2(s).getUTCDay()); }
+function monthStart(s){ return s.slice(0,8) + '01'; }
+function addMonths(s, n){ var d = d2(monthStart(s)); d.setUTCMonth(d.getUTCMonth()+n); return iso(d); }
+function mins(hhmm){ var p = hhmm.split(':'); return (+p[0])*60 + (+p[1]); }
+function fmtTime(hhmm){ var m = mins(hhmm), h = Math.floor(m/60), mm = m%60, ap = h >= 12 ? 'pm' : 'am'; h = h%12 || 12;
+  return h + (mm ? ':' + String(mm).padStart(2,'0') : '') + ap; }
+function fmtTimeFull(hhmm){ var m = mins(hhmm), h = Math.floor(m/60), ap = h >= 12 ? 'pm' : 'am'; h = h%12 || 12;
+  return h + ':' + String(m%60).padStart(2,'0') + ap; }
+function fmtShort(s){ var d = d2(s); return MONTHS[d.getUTCMonth()] + ' ' + d.getUTCDate(); }
+function fmtLong(s){ var d = d2(s); return DAYS_LONG[d.getUTCDay()] + ', ' + MONTHS_LONG[d.getUTCMonth()] + ' ' + d.getUTCDate(); }
+
+var NOW = azNow(), TODAY = NOW.slice(0,10), NOW_MIN = mins(NOW.slice(11,16));
+var STALE_DAYS = 5;
+
+// ---------- data prep ----------
+var S = D.sessions.map(function(s){
+  s.adult = s.elig === 'not-open';
+  s.past = s.date < TODAY || (s.date === TODAY && mins(s.end) <= NOW_MIN);
+  s.title = titleFor(s);
+  s.noOnline = /no online sign-up/i.test(s.notes);
+  var ph = s.notes.match(/\(?\b(\d{3})\)?[-. ]?(\d{3})-(\d{4})\b/);
+  s.phone = ph ? ph[1] + '-' + ph[2] + '-' + ph[3] : '';
+  var sp = s.spots.match(/^(\d+) of (\d+)/);
+  s.full = (sp && +sp[1] === 0) || /full/i.test(s.spots);
+  return s;
+});
+function shortPrice(p){ return (p || '').replace(/\.00$/, ''); }
+function titleFor(s){
+  var t = s.type || 'Session';
+  if (/shooter/i.test(t)) return 'Shooters ' + shortPrice(s.price);
+  if (/stick and puck/i.test(t)) return 'Stick and puck';
+  if (/^stick time/i.test(t)) return 'Stick time';
+  if (/pickup|open hockey/i.test(t)) return 'Open hockey';
+  if (/flow hockey/i.test(t)) return 'Flow hockey';
+  return t;
+}
+function spotsShort(s){
+  if (!s.spots || /not shown/i.test(s.spots)) return '';
+  if (/full/i.test(s.spots)) return 'Full';
+  var m = s.spots.match(/^(\d+) of (\d+)/);
+  if (m) return +m[1] === 0 ? 'Full' : m[1] + ' left';
+  return s.spots;
+}
+
+var allDates = S.map(function(s){ return s.date; }).sort();
+var FIRST = D.start || allDates[0] || TODAY;
+var LAST = D.end || allDates[allDates.length-1] || TODAY;
+if (allDates.length && allDates[allDates.length-1] > LAST) LAST = allDates[allDates.length-1];
+
+// Hour span of the grid: earliest start to latest end across everything, so toggling never reflows.
+var minM = 6*60, maxM = 22*60;
+if (S.length){
+  minM = Math.min.apply(null, S.map(function(s){ return mins(s.start); }));
+  maxM = Math.max.apply(null, S.map(function(s){ return mins(s.end); }));
+}
+var H0 = Math.max(0, Math.floor(minM/60)), H1 = Math.min(24, Math.ceil(maxM/60));
+if (H1 - H0 < 6) H1 = Math.min(24, H0 + 6);
+
+// ---------- state ----------
+var store = {
+  get: function(k, d){ try { var v = localStorage.getItem('sticktime.' + k); return v == null ? d : JSON.parse(v); } catch(e){ return d; } },
+  set: function(k, v){ try { localStorage.setItem('sticktime.' + k, JSON.stringify(v)); } catch(e){} }
+};
+var state = {
+  view: store.get('view', 'week'),
+  rinks: store.get('rinks', { gilbert: true, arcadia: true, tempe: true, other: true }),
+  adult: store.get('adult', false),
+  anchor: TODAY < FIRST ? FIRST : TODAY > LAST ? LAST : TODAY
+};
+if (state.view !== 'week' && state.view !== 'month') state.view = 'week';
+
+function visible(s){ return state.rinks[s.rk] !== false && (state.adult || !s.adult); }
+
+// ---------- filters / legend ----------
+function buildFilters(){
+  var box = $('filters'); box.textContent = '';
+  var present = {}; S.forEach(function(s){ if (!s.adult) present[s.rk] = (present[s.rk]||0) + 1; else present[s.rk] = present[s.rk] || 0; });
+  D.rinks.concat([{ key: 'other', short: 'Other' }]).forEach(function(r){
+    if (!(r.key in present)) return;
+    var lab = document.createElement('label');
+    var cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = state.rinks[r.key] !== false;
+    cb.addEventListener('change', function(){ state.rinks[r.key] = cb.checked; store.set('rinks', state.rinks); render(); });
+    var sw = document.createElement('span'); sw.className = 'sw'; sw.style.background = 'var(--' + r.key + ')';
+    var t = document.createElement('span'); t.textContent = r.short;
+    var c = document.createElement('span'); c.className = 'count'; c.textContent = '(' + present[r.key] + ')';
+    c.title = present[r.key] + ' sessions the boys can join';
+    lab.append(cb, sw, t, c); box.append(lab);
+  });
+  var lab = document.createElement('label'); lab.className = 'adult-toggle';
+  var cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = state.adult;
+  cb.addEventListener('change', function(){ state.adult = cb.checked; store.set('adult', state.adult); render(); });
+  var t = document.createElement('span');
+  var n = S.filter(function(s){ return s.adult; }).length;
+  t.textContent = 'Show adult-only (' + n + ')';
+  lab.append(cb, t); box.append(lab);
+}
+
+// ---------- shared bits ----------
+function el(tag, cls, text){ var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function colorize(e, s){ e.style.setProperty('--c', 'var(--' + s.rk + ')'); e.style.setProperty('--cbg', 'var(--' + s.rk + '-bg)'); }
+function srExtra(s){
+  return el('span', 'sr', ', ' + [fmtLong(s.date), 'until ' + fmtTimeFull(s.end), s.adult ? 'adult only' : '', s.past ? 'already over' : '']
+    .filter(Boolean).join(', '));
+}
+function sessionsOn(date){ return S.filter(function(s){ return s.date === date && visible(s); }).sort(function(a,b){ return a.start < b.start ? -1 : a.start > b.start ? 1 : 0; }); }
+
+// ---------- week view ----------
+function renderWeek(){
+  var ws = weekStart(state.anchor), main = $('main');
+  main.textContent = '';
+  var grid = el('div', 'wk'); grid.style.setProperty('--hours', H1 - H0);
+  grid.append(el('div', 'corner'));
+  var days = []; for (var i = 0; i < 7; i++) days.push(addDays(ws, i));
+  days.forEach(function(day){
+    var h = el('div', 'dh'); var d = d2(day);
+    h.append(document.createTextNode(DAYS[d.getUTCDay()] + ' ' + MONTHS[d.getUTCMonth()]));
+    h.append(el('b', null, String(d.getUTCDate())));
+    if (day === TODAY) h.classList.add('is-today');
+    if (day < FIRST || day > LAST) { h.classList.add('out'); h.title = 'Outside the dates the scraper covered'; }
+    grid.append(h);
+  });
+  var times = el('div', 'times');
+  for (var hr = H0; hr < H1; hr++){
+    var sp = el('span', null, fmtTime(String(hr).padStart(2,'0') + ':00'));
+    sp.style.top = ((hr - H0) * 100 / (H1 - H0)) + '%';
+    times.append(sp);
+  }
+  grid.append(times);
+  var shown = 0;
+  days.forEach(function(day){
+    var col = el('div', 'col');
+    if (day === TODAY) col.classList.add('is-today');
+    if (day < FIRST || day > LAST) col.classList.add('out');
+    var list = sessionsOn(day); shown += list.length;
+    layoutLanes(list).forEach(function(p){
+      var s = p.s, b = el('button', 'ev');
+      b.type = 'button'; colorize(b, s);
+      if (s.adult) b.classList.add('adult');
+      if (s.past) b.classList.add('past');
+      if (s.full) b.classList.add('full');
+      var top = (mins(s.start) - H0*60) / 60, len = Math.max(20, mins(s.end) - mins(s.start)) / 60;
+      b.style.top = 'calc(' + top + ' * var(--hour) + 1px)';
+      b.style.height = 'calc(' + len + ' * var(--hour) - 2px)';
+      b.style.left = 'calc(' + (p.lane / p.lanes * 100) + '% + 2px)';
+      b.style.width = 'calc(' + (100 / p.lanes) + '% - 4px)';
+      b.append(el('span', 't', (s.adult ? 'Adult: ' : '') + s.title));
+      b.append(el('span', 's', fmtTime(s.start) + ' ' + (RINK[s.rk] ? RINK[s.rk].short : '')));
+      var sl = spotsShort(s); if (sl) b.append(el('span', 's sp', sl));
+      b.append(srExtra(s));
+      b.addEventListener('click', function(){ openDetail(s); });
+      col.append(b);
+    });
+    if (day === TODAY && NOW_MIN >= H0*60 && NOW_MIN <= H1*60){
+      var n = el('div', 'now'); n.style.top = 'calc(' + ((NOW_MIN - H0*60) / 60) + ' * var(--hour))';
+      n.setAttribute('aria-hidden', 'true'); col.append(n);
+    }
+    grid.append(col);
+  });
+  main.append(grid);
+  var ti = days.indexOf(TODAY), tc = grid.querySelectorAll('.col')[ti];
+  main.scrollLeft = (ti > 0 && tc) ? tc.offsetLeft - grid.querySelector('.times').offsetWidth : 0;
+  if (!shown){
+    var any = S.some(function(s){ return s.date >= days[0] && s.date <= days[6]; });
+    var msg = (days[6] < FIRST || days[0] > LAST) ? 'No data for this week. The scraper covered ' + fmtShort(FIRST) + ' to ' + fmtShort(LAST) + '.'
+      : any ? 'No sessions this week for the rinks you picked.'
+      : 'Nothing posted for this week yet. The rinks post next month around mid-month; re-run the scraper to pick it up.';
+    main.append(el('div', 'weekmsg', msg));
+  }
+  $('rangeLabel').textContent = fmtShort(days[0]) + ' to ' + fmtShort(days[6]) + ', ' + days[6].slice(0,4);
+  $('prevBtn').setAttribute('aria-label', 'Previous week'); $('nextBtn').setAttribute('aria-label', 'Next week');
+  $('prevBtn').disabled = addDays(ws, -1) < FIRST;
+  $('nextBtn').disabled = addDays(ws, 7) > LAST;
+}
+
+// Side-by-side columns for sessions that overlap in time on the same day.
+function layoutLanes(list){
+  var out = [], cluster = [], clusterEnd = -1, laneEnds = [];
+  function flush(){ var n = laneEnds.length; cluster.forEach(function(p){ p.lanes = n; out.push(p); }); cluster = []; laneEnds = []; }
+  list.forEach(function(s){
+    var a = mins(s.start), b = mins(s.end);
+    if (cluster.length && a >= clusterEnd) flush();
+    var lane = laneEnds.findIndex(function(e){ return e <= a; });
+    if (lane < 0) { lane = laneEnds.length; laneEnds.push(b); } else laneEnds[lane] = b;
+    cluster.push({ s: s, lane: lane });
+    clusterEnd = Math.max(cluster.length === 1 ? b : clusterEnd, b);
+  });
+  flush();
+  return out;
+}
+
+// ---------- month view ----------
+function renderMonth(){
+  var ms = monthStart(state.anchor), main = $('main'), m = d2(ms).getUTCMonth();
+  main.textContent = '';
+  var grid = el('div', 'mo');
+  DAYS.forEach(function(d){ grid.append(el('div', 'wd', d)); });
+  var day = weekStart(ms), end = addDays(weekStart(addDays(addMonths(ms, 1), -1)), 6);
+  for (; day <= end; day = addDays(day, 1)){
+    (function(day){
+      var cell = el('div', 'cell'), list = sessionsOn(day);
+      if (d2(day).getUTCMonth() !== m) cell.classList.add('other');
+      if (day < FIRST || day > LAST) cell.classList.add('out');
+      if (day === TODAY) cell.classList.add('is-today');
+      var dn = el('button', 'dnum'); dn.type = 'button';
+      dn.append(el('span', null, String(d2(day).getUTCDate())));
+      var dots = el('span', 'dots');
+      list.forEach(function(s){ var i = el('i', s.adult ? 'adult' : ''); colorize(i, s); dots.append(i); });
+      dn.append(dots);
+      dn.append(el('span', 'sr', ' ' + fmtLong(day) + ', ' + list.length + ' session' + (list.length === 1 ? '' : 's') + ', open this week'));
+      dn.addEventListener('click', function(){ state.anchor = day; setView('week'); });
+      cell.append(dn);
+      var MAX = 4;
+      list.slice(0, MAX).forEach(function(s){
+        var c = el('button', 'chip'); c.type = 'button'; colorize(c, s);
+        if (s.adult) c.classList.add('adult');
+        if (s.past) c.classList.add('past');
+        c.textContent = fmtTime(s.start) + ' ' + (s.adult ? 'Adult: ' : '') + s.title + ' ' + (RINK[s.rk] ? RINK[s.rk].short : '');
+        c.append(srExtra(s));
+        c.addEventListener('click', function(){ openDetail(s); });
+        cell.append(c);
+      });
+      if (list.length > MAX){
+        var mo = el('button', 'more', '+' + (list.length - MAX) + ' more'); mo.type = 'button';
+        mo.addEventListener('click', function(){ state.anchor = day; setView('week'); });
+        cell.append(mo);
+      }
+      grid.append(cell);
+    })(day);
+  }
+  main.append(grid);
+  $('rangeLabel').textContent = MONTHS_LONG[m] + ' ' + ms.slice(0,4);
+  $('prevBtn').setAttribute('aria-label', 'Previous month'); $('nextBtn').setAttribute('aria-label', 'Next month');
+  $('prevBtn').disabled = addDays(ms, -1) < FIRST;
+  $('nextBtn').disabled = addMonths(ms, 1) > LAST;
+}
+
+// ---------- detail ----------
+function openDetail(s){
+  var dlg = $('dlg'); dlg.textContent = ''; colorize(dlg, s);
+  var head = el('div', 'd-head' + (s.adult ? ' adult' : ''));
+  head.append(el('div', 'd-rink', s.rink));
+  var h2 = el('h2', null, s.title); h2.id = 'dTitle'; head.append(h2);
+  head.append(el('div', 'd-when', fmtLong(s.date) + ', ' + fmtTimeFull(s.start) + ' to ' + fmtTimeFull(s.end)));
+  var x = el('button', 'd-close', '\u00d7'); x.type = 'button'; x.setAttribute('aria-label', 'Close');
+  x.addEventListener('click', function(){ dlg.close(); });
+  head.append(x);
+  var body = el('div', 'd-body');
+
+  if (s.past) body.append(el('div', 'warn', 'This session has already happened.'));
+  if (s.adult) body.append(el('div', 'warn', 'Not open to a ' + D.kidAge + '-year-old. Shown for reference.'));
+  if (s.noOnline){
+    var co = el('div', 'callout');
+    co.append(el('div', null, 'Online sign-up is off for this session.'));
+    if (s.phone){
+      var line = el('div'); line.append(document.createTextNode('Call '));
+      var a = el('a', null, s.phone); a.href = 'tel:' + s.phone.replace(/-/g, ''); line.append(a);
+      line.append(document.createTextNode(' or pay at the front desk.')); co.append(line);
+    }
+    body.append(co);
+  }
+  var dl = el('dl');
+  function row(k, v, cls){ if (!v) return; dl.append(el('dt', null, k)); var dd = el('dd', cls, v); dl.append(dd); }
+  row('Session', s.type + (s.program && s.program.toLowerCase() !== s.type.toLowerCase() ? ' (' + s.program + ')' : ''));
+  row('Ages', s.ages);
+  row('Price', s.price);
+  row('Spots left', s.spots ? (s.full ? s.spots + ' (full)' : s.spots) : '', s.full ? 'full' : '');
+  body.append(dl);
+  var notes = s.notes.split(/\.\s+/).map(function(n){ return n.replace(/\.$/, '').trim(); })
+    .filter(function(n){ return n && !/no online sign-up/i.test(n); });
+  if (notes.length){ var ul = el('ul', 'notes'); notes.forEach(function(n){ ul.append(el('li', null, n)); }); body.append(ul); }
+
+  if (s.url){
+    var book = el('a', 'book' + (s.noOnline ? ' alt' : ''));
+    book.href = s.url; book.target = '_blank'; book.rel = 'noopener noreferrer';
+    book.textContent = s.noOnline ? 'Open the rink calendar' : /session page/i.test(s.urlLabel) ? 'Open the session page' : 'Book this session';
+    body.append(book);
+  }
+  var adds = el('div', 'adds');
+  var ics = el('button', 'btn', 'Add to my calendar (.ics)'); ics.type = 'button';
+  ics.addEventListener('click', function(){ downloadIcs(s); });
+  var g = el('a', 'btn', 'Add to Google Calendar'); g.href = googleLink(s); g.target = '_blank'; g.rel = 'noopener noreferrer';
+  adds.append(ics, g); body.append(adds);
+  body.append(el('p', 'fine', 'Spots and prices as of the last data pull. The booking page has the live numbers.'));
+
+  dlg.append(head, body);
+  dlg.showModal();
+  x.focus();
+}
+$('dlg').addEventListener('click', function(e){ if (e.target === this) this.close(); });
+
+// ---------- calendar files ----------
+function stamp(date, hhmm){ return date.replace(/-/g, '') + 'T' + hhmm.replace(':', '') + '00'; }
+function icsEsc(t){ return String(t).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n'); }
+function fold(line){
+  // Calendar files cap lines at 75 bytes; longer lines continue on the next line after a space.
+  var enc = new TextEncoder(), out = [], cur = '', size = 0;
+  for (var ch of line){
+    var n = enc.encode(ch).length;
+    if (size + n > (out.length ? 74 : 75)){ out.push(cur); cur = ''; size = 0; }
+    cur += ch; size += n;
+  }
+  out.push(cur);
+  return out.join('\r\n ');
+}
+function describe(s){
+  return [s.rink, s.type, 'Ages: ' + s.ages, 'Price: ' + s.price, 'Spots left when pulled: ' + s.spots,
+    s.notes, s.url ? 'Book or check: ' + s.url : ''].filter(Boolean).join('\n');
+}
+function summary(s){ return s.title + ', ' + (RINK[s.rk] ? RINK[s.rk].short : s.rink); }
+function place(s){ return RINK[s.rk] ? RINK[s.rk].place : s.rink; }
+function downloadIcs(s){
+  var dtstamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+  var lines = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//iceTimeOpportunities//Stick time calendar//EN', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH',
+    'BEGIN:VTIMEZONE', 'TZID:America/Phoenix', 'BEGIN:STANDARD', 'DTSTART:19700101T000000', 'TZOFFSETFROM:-0700', 'TZOFFSETTO:-0700',
+    'TZNAME:MST', 'END:STANDARD', 'END:VTIMEZONE',
+    'BEGIN:VEVENT',
+    'UID:' + s.id + '@sticktime.local',
+    'DTSTAMP:' + dtstamp,
+    'DTSTART;TZID=America/Phoenix:' + stamp(s.date, s.start),
+    'DTEND;TZID=America/Phoenix:' + stamp(s.date, s.end),
+    'SUMMARY:' + icsEsc(summary(s)),
+    'LOCATION:' + icsEsc(place(s)),
+    'DESCRIPTION:' + icsEsc(describe(s))
+  ];
+  if (s.url) lines.push('URL:' + s.url);
+  lines.push('END:VEVENT', 'END:VCALENDAR');
+  var text = lines.map(fold).join('\r\n') + '\r\n';
+  var blob = new Blob([text], { type: 'text/calendar;charset=utf-8' });
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = ('sticktime-' + s.date + '-' + s.start.replace(':', '') + '-' + s.rk + '.ics');
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(function(){ URL.revokeObjectURL(a.href); }, 4000);
+}
+function googleLink(s){
+  var p = new URLSearchParams({ action: 'TEMPLATE', text: summary(s), dates: stamp(s.date, s.start) + '/' + stamp(s.date, s.end),
+    ctz: 'America/Phoenix', location: place(s), details: describe(s) });
+  return 'https://calendar.google.com/calendar/render?' + p.toString();
+}
+
+// ---------- footer ----------
+function buildFooter(){
+  var f = $('foot'); f.textContent = '';
+  var g = D.generatedAt || '', gd = g.slice(0,10), gt = g.slice(11,16);
+  var age = gd ? Math.round((d2(TODAY) - d2(gd)) / 864e5) : 0;
+  var txt = el('span', age > STALE_DAYS ? 'stale' : null,
+    'Data pulled ' + (gd ? fmtShort(gd) + ', ' + gd.slice(0,4) + ' at ' + fmtTimeFull(gt) + ' Arizona time' : 'unknown') +
+    (age > STALE_DAYS ? ' (' + age + ' days ago)' : '') + '. ');
+  f.append(txt);
+  f.append(document.createTextNode('Covers ' + fmtShort(FIRST) + ' to ' + fmtShort(LAST) + '. Ages checked for a ' + D.kidAge + '-year-old. '));
+  if (D.gaps && D.gaps.length){
+    var det = el('details'); det.append(el('summary', null, 'What this data misses'));
+    var ul = el('ul'); D.gaps.forEach(function(x){ ul.append(el('li', null, x)); }); det.append(ul); f.append(det);
+  }
+}
+
+// ---------- wiring ----------
+function setView(v){
+  state.view = v; store.set('view', v);
+  $('weekBtn').setAttribute('aria-pressed', v === 'week'); $('monthBtn').setAttribute('aria-pressed', v === 'month');
+  render();
+}
+function render(){
+  if (state.view === 'month') renderMonth(); else renderWeek();
+}
+function step(n){
+  if (state.view === 'month'){
+    var t = addMonths(state.anchor, n);
+    state.anchor = t < FIRST ? FIRST : t;
+  } else state.anchor = addDays(state.anchor, 7*n);
+  render();
+}
+$('prevBtn').addEventListener('click', function(){ if (!this.disabled) step(-1); });
+$('nextBtn').addEventListener('click', function(){ if (!this.disabled) step(1); });
+$('todayBtn').addEventListener('click', function(){ state.anchor = TODAY < FIRST ? FIRST : TODAY > LAST ? LAST : TODAY; render(); });
+$('weekBtn').addEventListener('click', function(){ setView('week'); });
+$('monthBtn').addEventListener('click', function(){ setView('month'); });
+document.addEventListener('keydown', function(e){
+  if ($('dlg').open || e.target.closest('input,textarea')) return;
+  if (e.key === 'ArrowLeft' && !$('prevBtn').disabled) step(-1);
+  if (e.key === 'ArrowRight' && !$('nextBtn').disabled) step(1);
+});
+
+// The published copy refreshes twice a week, so anything older than STALE_DAYS means the refresh stopped.
+var pulled = (D.generatedAt || '').slice(0,10);
+var staleAge = pulled ? Math.round((d2(TODAY) - d2(pulled)) / 864e5) : 0;
+if (TODAY > LAST){
+  var b = $('banner'); b.hidden = false;
+  b.textContent = 'This calendar only runs through ' + fmtShort(LAST) + '. Newer sessions show up after the next refresh.';
+} else if (staleAge > STALE_DAYS){
+  var b2 = $('banner'); b2.hidden = false;
+  b2.textContent = 'This schedule was last updated ' + staleAge + ' days ago. Times and spots may have changed, so check with the rink before you go.';
+}
+buildFilters();
+buildFooter();
+setView(state.view);
+})();
+</script>
+</body>
+</html>
+`;
+
+// Standalone run (after TEMPLATE is defined).
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const dataDir = path.join(here, '..', 'data');
+  const csv =
+    process.argv[2] ||
+    fs
+      .readdirSync(dataDir)
+      .filter((f) => /^sticktime-\d{4}-\d{2}-\d{2}\.csv$/.test(f))
+      .sort()
+      .map((f) => path.join(dataDir, f))
+      .pop();
+  if (!csv) {
+    console.error('No data/sticktime-YYYY-MM-DD.csv found. Run node scraper/run.mjs first.');
+    process.exit(1);
+  }
+  const sessions = sessionsFromCsv(csv);
+  const dates = sessions.map((s) => s.date).sort();
+  // Pull time = when the CSV was written, in Arizona time (UTC-7 all year).
+  const generatedAt = new Date(fs.statSync(csv).mtimeMs - 7 * 3600 * 1000).toISOString().slice(0, 19);
+  const start = path.basename(csv).match(/(\d{4}-\d{2}-\d{2})/)[1];
+  // Same default window as run.mjs (start plus 33 days), stretched if the CSV runs longer.
+  const end = [addDays(start, 33), dates[dates.length - 1] || start].sort().pop();
+  const file = writeCalendar(path.dirname(csv), { sessions, generatedAt, start, end });
+  console.error(`Wrote ${file} (${sessions.length} sessions from ${path.basename(csv)})`);
+}

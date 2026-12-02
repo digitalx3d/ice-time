@@ -1,0 +1,64 @@
+# Scrapes the rinks and republishes the stick time calendar on GitHub Pages.
+# Runs Monday and Thursday at 6:00 am Arizona time (13:00 UTC; Arizona has no daylight saving),
+# on every push to main, and on demand from the Actions tab ("Run workflow").
+# If any rink fails, the scrape exits non-zero and the deploy is skipped, so the last
+# good page stays live. No secrets: the rinks' schedules are public.
+name: Refresh calendar
+
+on:
+  schedule:
+    - cron: '0 13 * * 1,4'
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+  actions: write   # keepalive below only
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Scrape rinks (read only, one request per second)
+        run: node scraper/run.mjs --out data
+      - name: Assemble site
+        run: |
+          mkdir -p _site
+          cp data/sticktime-calendar.html _site/index.html
+          printf 'User-agent: *\nDisallow: /\n' > _site/robots.txt
+          ls -la _site
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
+  # GitHub switches off scheduled workflows in a repo with no activity for 60 days.
+  # This job never commits; it re-enables the workflow, which resets that clock.
+  keepalive:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/refresh.yml/enable"
+        env:
+          GH_TOKEN: ${{ github.token }}
