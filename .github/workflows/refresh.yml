@@ -1,8 +1,10 @@
 # Scrapes the rinks and republishes the stick time calendar on GitHub Pages.
 # Runs Monday and Thursday at 6:00 am Arizona time (13:00 UTC; Arizona has no daylight saving),
 # on every push to main, and on demand from the Actions tab ("Run workflow").
-# If any rink fails, the scrape exits non-zero and the deploy is skipped, so the last
-# good page stays live. No secrets: the rinks' schedules are public.
+# A rink that can't be read keeps its sessions from the last good run: the page publishes
+# sessions.json, the next run downloads it back, and the page notes which rink is behind.
+# Only when EVERY rink fails does the scrape exit non-zero; the deploy is then skipped, the
+# last good page stays live and GitHub emails the failure. No secrets: the schedules are public.
 name: Refresh calendar
 
 on:
@@ -31,12 +33,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Fetch last published sessions (fallback for any rink that fails today)
+        run: |
+          mkdir -p data
+          curl -fsSL --max-time 30 https://ice.prudenhub.com/sessions.json -o data/previous.json || echo "No published sessions.json yet; the committed seed is the only fallback."
       - name: Scrape rinks (read only, one request per second)
-        run: node scraper/run.mjs --out data
+        run: node scraper/run.mjs --out data --previous data/previous.json
       - name: Assemble site
         run: |
           mkdir -p _site
           cp data/sticktime-calendar.html _site/index.html
+          cp data/sessions.json _site/sessions.json
           printf 'User-agent: *\nDisallow: /\n' > _site/robots.txt
           ls -la _site
       - uses: actions/upload-pages-artifact@v3

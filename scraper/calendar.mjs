@@ -140,7 +140,7 @@ export function toCalendarRows(sessions) {
   return rows;
 }
 
-export function buildCalendarHtml({ sessions, generatedAt, start, end, kidAge = 13, gaps = [], school = null }) {
+export function buildCalendarHtml({ sessions, generatedAt, start, end, kidAge = 13, gaps = [], school = null, carried = [] }) {
   const payload = {
     generatedAt, // "YYYY-MM-DDTHH:MM:SS" Arizona local
     start,
@@ -148,6 +148,7 @@ export function buildCalendarHtml({ sessions, generatedAt, start, end, kidAge = 
     kidAge,
     gaps,
     school,
+    carried, // [{ who, asOf, count }] rinks that couldn't be read; their sessions are from asOf
     rinks: RINKS.map(({ key, short, name, place }) => ({ key, short, name, place })),
     sessions: toCalendarRows(sessions),
   };
@@ -273,6 +274,8 @@ h1{font-size:17px;margin:0 8px 0 0;white-space:nowrap}
 .hiddennote{margin-top:6px;font-size:13px;color:var(--muted)}
 .hiddennote:empty{display:none}
 .banner{margin-top:8px;padding:8px 10px;border-radius:8px;background:#fef3c7;color:#78350f;font-size:14px}
+.banner.carry p{margin:0}
+.banner.carry p+p{margin-top:4px}
 .filters label[aria-disabled="true"],.filters .quick .btn[disabled]{opacity:.5;cursor:default}
 .favtoggle{border-bottom:1px solid var(--line);padding-bottom:4px}
 .favtoggle .lbl{font-weight:600}
@@ -446,6 +449,7 @@ dd.full{color:#b91c1c}
   <div class="hiddennote" id="hiddenNote" aria-live="polite"></div>
   <div class="favbar" id="favBar" hidden></div>
   <div class="banner" id="banner" hidden></div>
+  <div class="banner carry" id="carryNote" hidden></div>
 </header>
 <main id="main" tabindex="-1"></main>
 <footer id="foot"></footer>
@@ -1180,6 +1184,20 @@ if (TODAY > LAST){
 } else if (staleAge > STALE_DAYS){
   var b2 = $('banner'); b2.hidden = false;
   b2.textContent = 'This schedule was last updated ' + staleAge + ' days ago. Times and spots may have changed, so check with the rink before you go.';
+}
+// Rinks that refused this refresh: their sessions are from the last good read. Same 5-day rule, per rink.
+if (D.carried && D.carried.length){
+  var cn = $('carryNote'); cn.hidden = false;
+  D.carried.forEach(function(c){
+    var line;
+    if (!c.asOf) line = c.who + ": couldn't refresh, so its sessions are missing for now.";
+    else {
+      var cAge = Math.round((d2(TODAY) - d2(c.asOf)) / 864e5);
+      line = c.who + ": couldn't refresh, showing schedule from " + fmtShort(c.asOf) + '.' +
+        (cAge > STALE_DAYS ? ' That is ' + cAge + ' days old, so check with the rink before you go.' : '');
+    }
+    cn.append(el('p', null, line));
+  });
 }
 // Opened from a shared link: jump to the week of the first upcoming pick.
 function startShared(){

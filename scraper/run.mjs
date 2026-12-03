@@ -4,8 +4,10 @@
 //   node scraper/run.mjs                       (today through 33 days out)
 //   node scraper/run.mjs --start 2026-12-01 --end 2027-01-03
 //   node scraper/run.mjs --kid-age 13 --print-days 14
+//   node scraper/run.mjs --previous data/previous.json   (last published sessions.json)
 //
-// Writes data/sticktime-<start>.md and data/sticktime-<start>.csv next to this folder.
+// Writes data/sticktime-<start>.md, data/sticktime-<start>.csv, the calendar page and
+// data/sessions.json (the raw sessions per source, read back next run; see carry.mjs).
 // Read only: no logins, no bookings, one request per second.
 
 import fs from 'node:fs';
@@ -17,6 +19,7 @@ import { scrapeSportified } from './sources/sportified.mjs';
 import { scrapeIceDen } from './sources/iceden.mjs';
 import { scrapeCcic } from './sources/ccic.mjs';
 import { writeCalendar, schoolConflict } from './calendar.mjs';
+import { SNAPSHOT_FILE, readSnapshot, mergeSnapshots, stillAhead, writeSnapshot } from './carry.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -40,23 +43,54 @@ log(`Window ${start} to ${end} (Arizona time now ${nowLocal}), eligibility for a
 // rather than silently showing sessions the boys can't make.
 const school = loadSchoolCalendar(path.join(here, 'school-calendar.json'));
 
+// The last good sessions per source, for any rink that can't be read this time. Newest read wins
+// across: the file named by --previous (the cloud refresh downloads the published one), the
+// sessions.json left in the output folder by the last local run, and a committed seed.
+const previous = mergeSnapshots(
+  [arg('previous', null), path.join(outDir, SNAPSHOT_FILE), path.join(here, 'seed-sessions.json')].map((f) => readSnapshot(f, log)),
+);
+
+const fmtDay = (iso) => `${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(iso.slice(5, 7)) - 1]} ${Number(iso.slice(8, 10))}`;
+
+// id: the key in sessions.json. Never rename one, or the next run can't find that source's last good read.
+const SOURCES = [
+  ['azice', 'AZ Ice Gilbert, Arcadia and Peoria', 'DaySmart', scrapeDaySmart],
+  ['tempe', 'Mountain America Community Iceplex (Tempe)', 'Sportified', scrapeSportified],
+  ['iceden', 'Ice Den Chandler and Ice Den Scottsdale', 'SportsEngine', scrapeIceDen],
+  ['mesa', 'Coyotes Community Ice Center (Mesa)', 'clinic pages', scrapeCcic],
+];
+
 const results = [];
 const failed = [];
-// critical: a failure stops the publish (the last good page stays up). Mesa only feeds the
-// optional clinics view from hand-typed pages, so a failure there becomes a note instead.
-for (const [label, fn, critical] of [
-  ['AZ Ice: Gilbert, Arcadia, Peoria (DaySmart)', scrapeDaySmart, true],
-  ['Mountain America Community Iceplex (Sportified)', scrapeSportified, true],
-  ['Ice Den Chandler and Scottsdale (SportsEngine)', scrapeIceDen, true],
-  ['Coyotes Community Ice Center, Mesa (clinic pages)', scrapeCcic, false],
-]) {
+const snapshot = {}; // what goes into this run's sessions.json
+const carried = []; // per failed source, for the note at the top of the page
+// No single rink stops the publish. A rink that fails keeps its last good sessions (marked as
+// such on the page); only a run where every rink fails is treated as an outage.
+for (const [id, who, via, fn] of SOURCES) {
+  const label = `${who} (${via})`;
   log(`Reading ${label}...`);
   try {
-    results.push({ label, ...(await fn({ start, end, today, nowLocal, kidAge, log })) });
+    const r = await fn({ start, end, today, nowLocal, kidAge, log });
+    snapshot[id] = { asOf: today, sessions: structuredClone(r.sessions) };
+    results.push({ label, ...r });
   } catch (err) {
-    log(`  FAILED${critical ? '' : ' (not critical, publishing anyway)'}: ${err.message}`);
-    if (critical) failed.push(label);
-    results.push({ label, sessions: [], gaps: [`${label}: could not be read this time (${err.message}). Its sessions are missing until the next refresh.`] });
+    failed.push(who);
+    const prev = previous[id];
+    const keep = prev ? stillAhead(prev.sessions, nowLocal) : [];
+    if (prev) snapshot[id] = { asOf: prev.asOf, sessions: structuredClone(keep) };
+    carried.push({ who, asOf: prev ? prev.asOf : '', count: keep.length });
+    const from = prev ? fmtDay(prev.asOf) : '';
+    log(`  FAILED: ${err.message}. ${prev ? `Reusing ${keep.length} sessions read ${prev.asOf}.` : 'No earlier read to fall back on.'}`);
+    const flag = `Schedule from ${from}: this rink could not be refreshed, so check with the rink before you go`;
+    results.push({
+      label,
+      sessions: keep.map((s) => ({ ...s, notes: s.notes ? `${flag}. ${s.notes}` : flag })),
+      gaps: [
+        prev
+          ? `${who}: could not be read this time (${err.message}). Showing the ${keep.length} upcoming sessions from the ${from} read; times and spots may have changed.`
+          : `${who}: could not be read this time (${err.message}). Its sessions are missing until the next refresh.`,
+      ],
+    });
   }
 }
 
@@ -145,7 +179,8 @@ fs.writeFileSync(mdPath, md.join('\n'), 'utf8');
 fs.writeFileSync(csvPath, toCsv([...main, ...clinics, ...notOpen]), 'utf8');
 log(`Wrote ${mdPath}`);
 log(`Wrote ${csvPath}`);
-log(`Wrote ${writeCalendar(outDir, { sessions: [...main, ...clinics, ...notOpen], generatedAt: nowLocal, start, end, kidAge, gaps, school })}`);
+log(`Wrote ${writeCalendar(outDir, { sessions: [...main, ...clinics, ...notOpen], generatedAt: nowLocal, start, end, kidAge, gaps, school, carried })}`);
+log(`Wrote ${writeSnapshot(path.join(outDir, SNAPSHOT_FILE), { generatedAt: nowLocal, sources: snapshot })}`);
 log(`${main.length} open-ice sessions open/unclear (${makeable.length} outside school hours and buffer), ${clinics.length} clinic/camp sessions, ${notOpen.length} not open (appendix).`);
 
 if (printDays > 0) {
@@ -155,10 +190,11 @@ if (printDays > 0) {
   console.log(toMarkdownTable(soon));
 }
 
-// A failed rink or an empty run still writes the files above, but exits non-zero so the
-// cloud refresh (.github/workflows/refresh.yml) keeps the last good page live instead of
-// publishing one with a rink missing.
-if (failed.length || all.length === 0) {
-  log(`NOT OK: ${failed.length ? 'failed: ' + failed.join(', ') : 'no sessions found at all'}`);
+// Exit non-zero only for a real outage: every rink failed, or nothing came back at all. The cloud
+// refresh (.github/workflows/refresh.yml) then keeps the last good page live and GitHub emails John.
+// A single failed rink publishes, with its last good sessions and a note on the page.
+if (failed.length) log(`Could not refresh: ${failed.join(', ')}. Published with their last good sessions where there were any.`);
+if (failed.length === SOURCES.length || all.length === 0) {
+  log(`NOT OK: ${failed.length === SOURCES.length ? 'every rink failed' : 'no sessions found at all'}`);
   process.exitCode = 1;
 }

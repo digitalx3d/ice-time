@@ -68,9 +68,25 @@ Options:
 `.github/workflows/refresh.yml` runs the same scrape on GitHub's servers every Monday and
 Thursday at 6:00 am Arizona time, and on demand from the repo's Actions tab ("Run workflow").
 It publishes the calendar page to GitHub Pages as `index.html`, with a robots.txt and a
-noindex tag so search engines skip it. If any rink fails (Mesa excepted, see below), the run stops before publishing and
-the last good page stays up. The page shows a yellow warning once its data is more than five
-days old. Only `scraper/` and `.github/` are in the repo (see `.gitignore`).
+noindex tag so search engines skip it. The page shows a yellow warning once its data is more
+than five days old. Only `scraper/` and `.github/` are in the repo (see `.gitignore`).
+
+### When a rink can't be read
+
+No single rink stops the publish. Each run also writes `sessions.json` (every source's raw
+sessions and the date they were read), and the cloud refresh publishes it next to the page.
+The next run downloads it back (`--previous`), and for any rink that fails it reuses that
+rink's last good sessions, minus any that have already finished. The page then says so at the
+top, per rink: "Ice Den Chandler and Ice Den Scottsdale: couldn't refresh, showing schedule
+from Dec 1." Once that read is more than five days old the note adds a warning, and each
+carried session's popup says to check with the rink. Stars on carried sessions keep working.
+
+Only a run where every rink fails exits non-zero: the deploy is skipped, the last good page
+stays up, and GitHub emails the failure. Fallback order for a failed rink, newest read wins:
+the `--previous` file, the `sessions.json` a local run left in `--out`, then
+`scraper/seed-sessions.json` (a one-time bootstrap holding the Dec 1 Ice Den and Mesa read).
+Never rename a source id in `run.mjs` (`azice`, `tempe`, `iceden`, `mesa`): it is the key the
+next run looks up. `sessions.json` holds only public rink schedules, nothing personal.
 
 ## How it reads each rink
 
@@ -94,7 +110,7 @@ days old. Only `scraper/` and `.github/` are in the repo (see `.gitignore`).
   all-day entries. Adult sessions (Mindbody, 18 and over) are not read.
 - **Coyotes Community Ice Center (Mesa):** no stick time program. Clinics are read from the
   home page ("Date: ... Time: ... Cost: ...") and the clinic pages in its site map. Best
-  effort; a failure here becomes a note instead of stopping the publish.
+  effort.
 
 The rinks' WordPress sites (azice.com, azicegilbert.com, azicearcadia.com,
 mullettarena.com) refuse automated connections, so nothing is read from them.
