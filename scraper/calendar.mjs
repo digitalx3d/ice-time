@@ -19,18 +19,34 @@ export const CALENDAR_FILE = 'sticktime-calendar.html';
 // Colors: each passes 4.5:1 with white text (detail header) and reads as its own hue next to
 // the others; every block also prints the rink's short name, so color is never the only cue.
 // Spare colors for rinks 8 to 10: #0369a1 (sky), #854d0e (brown), #475569 (slate).
+// code: two letters that go into each session's favorite key (see favKey). Saved stars and shared
+// links depend on it, so a rink's code must never change once published; new rinks get new codes.
 const RINKS = [
-  { key: 'chandler', color: '#6d28d9', match: /chandler/i, short: 'Chandler', name: 'Ice Den Chandler', place: 'Ice Den Chandler, 7225 W Harrison St, Chandler, AZ' },
-  { key: 'tempe', color: '#0f766e', match: /tempe|iceplex|mullett/i, short: 'Tempe', name: 'Mountain America Community Iceplex (Tempe)', place: 'Mountain America Community Iceplex, Tempe, AZ' },
-  { key: 'arcadia', color: '#b45309', match: /arcadia/i, short: 'Arcadia', name: 'AZ Ice Arcadia', place: 'AZ Ice Arcadia, Phoenix, AZ' },
-  { key: 'mesa', color: '#3f6212', match: /mesa|coyotes community/i, short: 'Mesa', name: 'Coyotes Community Ice Center (Mesa)', place: 'Coyotes Community Ice Center, 140 N Country Club Dr, Mesa, AZ' },
-  { key: 'gilbert', color: '#1d4ed8', match: /gilbert/i, short: 'Gilbert', name: 'AZ Ice Gilbert', place: 'AZ Ice Gilbert, Gilbert, AZ' },
-  { key: 'scottsdale', color: '#be123c', match: /scottsdale/i, short: 'Scottsdale', name: 'Ice Den Scottsdale', place: 'Ice Den Scottsdale, 9375 E Bell Rd, Scottsdale, AZ' },
-  { key: 'peoria', color: '#a21caf', match: /peoria/i, short: 'Peoria', name: 'AZ Ice Peoria', place: 'AZ Ice Peoria, 15829 N 83rd Ave, Peoria, AZ' },
+  { key: 'chandler', code: 'ch', color: '#6d28d9', match: /chandler/i, short: 'Chandler', name: 'Ice Den Chandler', place: 'Ice Den Chandler, 7225 W Harrison St, Chandler, AZ' },
+  { key: 'tempe', code: 'te', color: '#0f766e', match: /tempe|iceplex|mullett/i, short: 'Tempe', name: 'Mountain America Community Iceplex (Tempe)', place: 'Mountain America Community Iceplex, Tempe, AZ' },
+  { key: 'arcadia', code: 'ar', color: '#b45309', match: /arcadia/i, short: 'Arcadia', name: 'AZ Ice Arcadia', place: 'AZ Ice Arcadia, Phoenix, AZ' },
+  { key: 'mesa', code: 'me', color: '#3f6212', match: /mesa|coyotes community/i, short: 'Mesa', name: 'Coyotes Community Ice Center (Mesa)', place: 'Coyotes Community Ice Center, 140 N Country Club Dr, Mesa, AZ' },
+  { key: 'gilbert', code: 'gi', color: '#1d4ed8', match: /gilbert/i, short: 'Gilbert', name: 'AZ Ice Gilbert', place: 'AZ Ice Gilbert, Gilbert, AZ' },
+  { key: 'scottsdale', code: 'sc', color: '#be123c', match: /scottsdale/i, short: 'Scottsdale', name: 'Ice Den Scottsdale', place: 'Ice Den Scottsdale, 9375 E Bell Rd, Scottsdale, AZ' },
+  { key: 'peoria', code: 'pe', color: '#a21caf', match: /peoria/i, short: 'Peoria', name: 'AZ Ice Peoria', place: 'AZ Ice Peoria, 15829 N 83rd Ave, Peoria, AZ' },
 ];
 
 function rinkKey(name) {
   return (RINKS.find((r) => r.match.test(name)) || { key: 'other' }).key;
+}
+
+const KIND_CODE = { open: 'o', clinic: 'c', camp: 'k' };
+
+/**
+ * Favorite key: the same session gets the same key on every refresh, so stars saved on a phone
+ * (and links shared by text) keep pointing at it. Built only from what identifies a session to a
+ * person: rink, date, start time and kind. Row order, prices, spots and the booking system's ids
+ * play no part. Example: Gilbert stick time Dec 5 at 6:30am is "gi2612050630o".
+ * Two sessions in the same rink, slot and kind (rare) both get a digit on the end, in type order.
+ */
+function favKey(r) {
+  const code = (RINKS.find((x) => x.key === r.rk) || { code: 'xx' }).code;
+  return code + r.date.slice(2).replace(/-/g, '') + (r.allDay ? 'aday' : r.start.replace(':', '')) + KIND_CODE[r.kind];
 }
 
 // Light tint of a rink color for block backgrounds (mixed with white).
@@ -85,7 +101,7 @@ function addMinutes(hhmm, n) {
 
 // Session objects from the scrapers (or rows rebuilt from the CSV) to the compact shape the page uses.
 export function toCalendarRows(sessions) {
-  return sessions.map((s, i) => {
+  const rows = sessions.map((s, i) => {
     const allDay = s.allDay === true || /^all day$/i.test(String(s.time || '').trim());
     const range = splitTimeRange(s.time);
     const start = allDay ? '' : s.start || range.start;
@@ -111,6 +127,17 @@ export function toCalendarRows(sessions) {
       notes: s.notes || '',
     };
   });
+  const byKey = new Map();
+  for (const r of rows) {
+    r.fav = favKey(r);
+    byKey.set(r.fav, [...(byKey.get(r.fav) || []), r]);
+  }
+  for (const group of byKey.values()) {
+    if (group.length < 2) continue;
+    const label = (r) => `${r.type}|${r.program}|${r.end}`;
+    group.sort((a, b) => (label(a) < label(b) ? -1 : label(a) > label(b) ? 1 : 0)).forEach((r, n) => (r.fav += String(n + 1)));
+  }
+  return rows;
 }
 
 export function buildCalendarHtml({ sessions, generatedAt, start, end, kidAge = 13, gaps = [], school = null }) {
@@ -246,6 +273,37 @@ h1{font-size:17px;margin:0 8px 0 0;white-space:nowrap}
 .hiddennote{margin-top:6px;font-size:13px;color:var(--muted)}
 .hiddennote:empty{display:none}
 .banner{margin-top:8px;padding:8px 10px;border-radius:8px;background:#fef3c7;color:#78350f;font-size:14px}
+.filters label[aria-disabled="true"],.filters .quick .btn[disabled]{opacity:.5;cursor:default}
+.favtoggle{border-bottom:1px solid var(--line);padding-bottom:4px}
+.favtoggle .lbl{font-weight:600}
+
+/* ---- favorites ---- */
+.star{display:inline-block;width:1em;height:1em;flex:none;vertical-align:-.12em}
+.star path{fill:var(--star);stroke:var(--star-edge);stroke-width:1.6;stroke-linejoin:round}
+.star.off path{fill:none;stroke:currentColor}
+:root{--star:#f59e0b;--star-edge:#92400e}
+.ev .favmark{position:absolute;top:3px;right:3px;font-size:12px}
+.ev.fav .t{padding-right:13px}
+.chip .star{font-size:11px;margin-right:3px}
+.mo .dots i.fav{width:11px;height:11px;border-radius:0;margin:-1px -1px 0;clip-path:polygon(50% 0,61% 35%,98% 35%,68% 57%,79% 91%,50% 70%,21% 91%,32% 57%,2% 35%,39% 35%)}
+.mo .dots i.fav.coached{box-shadow:none;background:var(--c)}
+.favbar{margin-top:8px;padding:8px 10px;border-radius:8px;background:#fffbeb;border:1px solid #fcd34d;font-size:14px;color:#451a03}
+.favbar .row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
+.favbar .msg{flex:1 1 180px;min-width:0}
+.favbar .btn{min-height:36px;font-size:14px;padding:4px 12px}
+.favbar .btn.primary{background:var(--ink);color:#fff;border-color:var(--ink)}
+.favbar .btn.primary:hover{background:#000}
+.favbar .gone,.favbar .status{margin-top:4px;font-size:13px;color:#78350f}
+.favbar .status:empty{display:none}
+.favbar input.link{width:100%;margin-top:6px;padding:6px 8px;border:1px solid var(--line-strong);border-radius:6px;font-size:14px}
+.weekmsg .btn{display:block;margin:8px auto 0;color:var(--ink)}
+.d-title{display:flex;align-items:flex-start;gap:8px}
+.d-title .star{font-size:20px;margin-top:3px}
+.favbtn{display:flex;width:100%;align-items:center;justify-content:center;gap:8px;min-height:48px;margin-bottom:10px;border-radius:10px;
+  border:2px solid #b45309;background:#fff;color:#78350f;font-size:16px;font-weight:700;cursor:pointer}
+.favbtn .star{font-size:20px}
+.favbtn[aria-pressed="true"]{background:#fffbeb}
+.favbtn:hover{background:#fef3c7}
 
 main{flex:1;min-height:0;overflow:auto;position:relative;-webkit-overflow-scrolling:touch}
 
@@ -300,7 +358,7 @@ main{flex:1;min-height:0;overflow:auto;position:relative;-webkit-overflow-scroll
 .mo .dnum{border:0;background:none;padding:2px 4px;border-radius:6px;text-align:left;cursor:pointer;font-weight:700;font-size:13px;
   display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .mo .dnum:hover{background:#eef2ff}
-.mo .other .dnum{color:#6b7280}
+.mo .other .dnum{color:#4b5563}
 .mo .dots{display:none;gap:3px;flex-wrap:wrap}
 .mo .dots i{width:8px;height:8px;border-radius:50%;background:var(--c)}
 .mo .dots i.adult{background:#9ca3af}
@@ -386,6 +444,7 @@ dd.full{color:#b91c1c}
     <div class="filters toggles" id="toggles" role="group" aria-label="What to show"></div>
   </details>
   <div class="hiddennote" id="hiddenNote" aria-live="polite"></div>
+  <div class="favbar" id="favBar" hidden></div>
   <div class="banner" id="banner" hidden></div>
 </header>
 <main id="main" tabindex="-1"></main>
@@ -500,6 +559,42 @@ var state = {
 if (state.view !== 'week' && state.view !== 'month') state.view = 'week';
 if (!state.rinks || typeof state.rinks !== 'object') state.rinks = {};
 
+// ---------- favorites ----------
+// Each session carries a key built from rink, date, start time and kind (see favKey in
+// calendar.mjs), so a star saved today still finds its session after the next refresh.
+var KEY_RE = /^[a-z]{2}\d{6}(?:\d{4}|aday)[ock]\d?$/;
+function cleanKeys(list){
+  var seen = {};
+  return (Array.isArray(list) ? list : []).filter(function(k){
+    if (typeof k !== 'string' || !KEY_RE.test(k) || seen[k]) return false;
+    seen[k] = true; return true;
+  }).slice(0, 200);
+}
+function keyDate(k){ return '20' + k.slice(2,4) + '-' + k.slice(4,6) + '-' + k.slice(6,8); }
+var BY_KEY = {}; S.forEach(function(s){ BY_KEY[s.fav] = s; });
+// Past stars drop off quietly; stars for sessions no longer listed stay until their date passes.
+var FAVS = {};
+cleanKeys(store.get('favs', [])).forEach(function(k){ if (keyDate(k) >= TODAY) FAVS[k] = true; });
+function saveFavs(){ store.set('favs', Object.keys(FAVS)); }
+saveFavs();
+state.favOnly = store.get('favOnly', false) === true;
+// A shared link (#picks=key.key.key) shows someone else's picks until added or closed.
+state.shared = null;
+(function(){
+  var m = location.hash.match(/(?:^#|&)picks=([a-z0-9.]*)/);
+  if (m) state.shared = cleanKeys(m[1].split('.')).filter(function(k){ return keyDate(k) >= TODAY; });
+})();
+function isFav(s){ return !!FAVS[s.fav]; }
+function toggleFav(s){
+  if (FAVS[s.fav]) delete FAVS[s.fav]; else FAVS[s.fav] = true;
+  saveFavs();
+}
+function upcoming(s){ return !s.past; }
+function keysListedUpcoming(keys){ return keys.filter(function(k){ return BY_KEY[k] && upcoming(BY_KEY[k]); }); }
+function keysGone(keys){ return keys.filter(function(k){ return !BY_KEY[k] && keyDate(k) >= TODAY; }); }
+function sharedSet(){ var o = {}; (state.shared || []).forEach(function(k){ o[k] = true; }); return o; }
+var SHARED = {};
+
 // Hidden by a school switch right now?
 function schoolHidden(s){
   if (!D.school || !state.schoolDuring || !s.school) return false;
@@ -509,7 +604,12 @@ function schoolHidden(s){
 function passesOther(s, ignoreRink){
   return (ignoreRink || state.rinks[s.rk] !== false) && (state.adult || !s.adult) && (state.clinics || !s.coached);
 }
-function visible(s){ return passesOther(s) && !schoolHidden(s); }
+// Shared picks and Favorites only both override every other filter: a star means "show me this".
+function visible(s){
+  if (state.shared) return !!SHARED[s.fav];
+  if (state.favOnly) return isFav(s);
+  return passesOther(s) && !schoolHidden(s);
+}
 
 // ---------- filters / legend ----------
 var RINK_LIST = D.rinks.concat([{ key: 'other', short: 'Other' }]).filter(function(r){
@@ -528,9 +628,14 @@ function checkbox(labelText, checked, onChange, opts){
   if (opts.count){ var c = el0('span', 'count'); lab.append(c); countEls[opts.count] = c; }
   return { label: lab, input: cb };
 }
-var rinkBoxes = {}, closeBox = null;
+var rinkBoxes = {}, closeBox = null, favBox = null, quickBtns = [];
 function buildFilters(){
   var box = $('rinkFilters'); box.textContent = '';
+  // Favorites only sits first: when it is on, everything below it is paused.
+  favBox = checkbox('Favorites only', state.favOnly, function(v){ setFavOnly(v); }, { count: '_favs' });
+  favBox.label.insertBefore(starIcon(true), favBox.label.children[1]);
+  var fwrap = el0('div', 'filters favtoggle'); fwrap.append(favBox.label);
+  $('fbox').insertBefore(fwrap, box);
   RINK_LIST.forEach(function(r){
     var c = checkbox(r.short, state.rinks[r.key] !== false, function(v){ state.rinks[r.key] = v; store.set('rinks', state.rinks); render(); },
       { swatch: r.key, count: r.key });
@@ -543,7 +648,7 @@ function buildFilters(){
       RINK_LIST.forEach(function(r){ state.rinks[r.key] = p[1]; rinkBoxes[r.key].checked = p[1]; });
       store.set('rinks', state.rinks); render();
     });
-    quick.append(b);
+    quick.append(b); quickBtns.push(b);
   });
   box.append(quick);
 
@@ -556,7 +661,6 @@ function buildFilters(){
       state.schoolClose = v; store.set('schoolClose', v); render();
     }, { cls: 'sub' });
     tg.append(during.label, closeBox.label);
-    syncClose();
   }
   var nCoached = S.filter(function(s){ return s.coached; }).length;
   tg.append(checkbox('Show clinics and camps', state.clinics, function(v){ state.clinics = v; store.set('clinics', v); render(); },
@@ -566,14 +670,25 @@ function buildFilters(){
   countEls._clinics.textContent = '(' + nCoached + ')';
   countEls._adult.textContent = '(' + S.filter(function(s){ return s.adult; }).length + ')';
 
+  syncClose();
   // Phones: start folded so the calendar gets the screen; wider screens: start open.
   if (window.matchMedia && window.matchMedia('(max-width: 640px)').matches) $('fbox').open = false;
 }
 // "Too close" only makes sense on top of "during school", so it greys out when that is off.
+// Favorites only (or a shared link) pauses every other switch, so they all grey out then.
 function syncClose(){
-  if (!closeBox) return;
-  closeBox.input.disabled = !state.schoolDuring;
-  closeBox.label.setAttribute('aria-disabled', String(!state.schoolDuring));
+  var paused = state.favOnly || !!state.shared;
+  if (favBox){ favBox.input.disabled = !!state.shared; favBox.label.setAttribute('aria-disabled', String(!!state.shared)); }
+  Array.prototype.forEach.call(document.querySelectorAll('#rinkFilters input, #toggles input'), function(i){
+    var off = paused || (closeBox && i === closeBox.input && !state.schoolDuring);
+    i.disabled = off; i.closest('label').setAttribute('aria-disabled', String(off));
+  });
+  quickBtns.forEach(function(b){ b.disabled = paused; });
+}
+function setFavOnly(v){
+  state.favOnly = v; store.set('favOnly', v);
+  if (favBox) favBox.input.checked = v;
+  syncClose(); render();
 }
 function updateCounts(){
   var upcoming = S.filter(function(s){ return !s.past; });
@@ -584,19 +699,121 @@ function updateCounts(){
   });
   var on = RINK_LIST.filter(function(r){ return state.rinks[r.key] !== false; }).length;
   var hidden = upcoming.filter(function(s){ return passesOther(s) && schoolHidden(s); }).length;
+  var nFav = keysListedUpcoming(Object.keys(FAVS)).length;
+  countEls._favs.textContent = '(' + nFav + ')';
   var bits = [on + ' of ' + RINK_LIST.length + ' rinks'];
   if (D.school) bits.push(state.schoolDuring ? 'school filters on' : 'school filters off');
   if (state.clinics) bits.push('clinics shown');
-  $('fsum').textContent = bits.join(', ');
-  $('hiddenNote').textContent = hidden ? hidden + ' upcoming session' + (hidden === 1 ? ' is' : 's are') + ' hidden by the school filters.' : '';
+  $('fsum').textContent = state.shared ? 'showing shared picks' : state.favOnly ? 'favorites only (' + nFav + ')' : bits.join(', ');
+  $('hiddenNote').textContent = (state.shared || state.favOnly) ? '' :
+    hidden ? hidden + ' upcoming session' + (hidden === 1 ? ' is' : 's are') + ' hidden by the school filters.' : '';
+  renderFavBar();
 }
+
+// The strip under the filters in Favorites only and shared-link views.
+var favBarMode = '';
+function goneNote(n, who){
+  return n ? n + ' ' + who + ' session' + (n === 1 ? ' is' : 's are') + ' no longer listed; ' + (n === 1 ? 'it' : 'they') + ' may be full or cancelled.' : '';
+}
+function renderFavBar(){
+  var bar = $('favBar'), mode = state.shared ? 'shared' : state.favOnly ? 'favs' : '';
+  if (!mode){ bar.hidden = true; bar.textContent = ''; favBarMode = ''; return; }
+  bar.hidden = false;
+  var keys = mode === 'shared' ? state.shared : Object.keys(FAVS);
+  var listed = keysListedUpcoming(keys), gone = keysGone(keys).length;
+  var status = bar.querySelector('.status');
+  var keepStatus = favBarMode === mode && status ? status.textContent : '';
+  favBarMode = mode;
+  bar.textContent = '';
+  var row = el('div', 'row'), msg = el('div', 'msg');
+  if (mode === 'shared'){
+    var mine = listed.filter(function(k){ return FAVS[k]; }).length;
+    msg.textContent = listed.length
+      ? 'Someone shared ' + listed.length + ' session' + (listed.length === 1 ? '' : 's') + ' with you.' + (mine === listed.length ? ' They are all in your favorites already.' : mine ? ' ' + mine + ' already in your favorites.' : '')
+      : 'This shared link has no upcoming sessions left.';
+    row.append(msg);
+    if (listed.length && mine < listed.length){
+      var add = el('button', 'btn primary', 'Add these to my favorites'); add.type = 'button';
+      add.addEventListener('click', function(){
+        listed.forEach(function(k){ FAVS[k] = true; }); saveFavs();
+        closeShared(true);
+        flash('Added. These are now in your favorites.');
+      });
+      row.append(add);
+    }
+    var close = el('button', 'btn', 'Close'); close.type = 'button';
+    close.setAttribute('aria-label', 'Close shared picks and show the full calendar');
+    close.addEventListener('click', function(){ closeShared(false); });
+    row.append(close);
+  } else {
+    msg.textContent = listed.length
+      ? 'Showing your ' + listed.length + ' favorite' + (listed.length === 1 ? '' : 's') + ' only. Other filters are paused.'
+      : 'No favorites yet. Tap a session, then tap Add to favorites.';
+    row.append(msg);
+    if (listed.length){
+      var sh = el('button', 'btn primary', 'Share my picks'); sh.type = 'button';
+      sh.addEventListener('click', sharePicks);
+      row.append(sh);
+    }
+    var all = el('button', 'btn', 'Show all sessions'); all.type = 'button';
+    all.addEventListener('click', function(){ setFavOnly(false); });
+    row.append(all);
+  }
+  bar.append(row);
+  if (gone) bar.append(el('div', 'gone', goneNote(gone, mode === 'shared' ? 'shared' : 'starred')));
+  var st = el('div', 'status', keepStatus); st.setAttribute('role', 'status'); bar.append(st);
+}
+function flash(text){ var st = $('favBar').querySelector('.status'); if (st) st.textContent = text; }
+function closeShared(toFavs){
+  state.shared = null; SHARED = {};
+  try { history.replaceState(null, '', location.pathname + location.search); } catch(e){}
+  if (toFavs){ state.favOnly = true; store.set('favOnly', true); if (favBox) favBox.input.checked = true; }
+  syncClose(); render();
+}
+
+// "Share my picks": a link carrying the keys, plus a plain list so the text reads fine on its own.
+function sharePicks(){
+  var list = keysListedUpcoming(Object.keys(FAVS)).map(function(k){ return BY_KEY[k]; }).sort(byWhen);
+  var url = location.origin + location.pathname + '#picks=' + list.map(function(s){ return s.fav; }).join('.');
+  var lines = list.slice(0, 8).map(function(s){
+    var d = d2(s.date);
+    return DAYS[d.getUTCDay()] + ' ' + fmtShort(s.date) + (s.allDay ? '' : ' ' + fmtTime(s.start)) + ': ' + s.title + ', ' + rinkShort(s);
+  });
+  if (list.length > 8) lines.push('and ' + (list.length - 8) + ' more');
+  var text = 'My ice time picks:\n' + lines.join('\n');
+  function fallback(){
+    var done = function(){ flash('Link copied. Paste it into a text message.'); };
+    if (navigator.clipboard && navigator.clipboard.writeText){
+      navigator.clipboard.writeText(text + '\n' + url).then(done, showLink);
+    } else showLink();
+  }
+  function showLink(){
+    flash('Copy this link and send it:');
+    var bar = $('favBar'), old = bar.querySelector('input.link'); if (old) old.remove();
+    var inp = el('input', 'link'); inp.type = 'text'; inp.readOnly = true; inp.value = url;
+    inp.setAttribute('aria-label', 'Link to your picks'); bar.append(inp); inp.focus(); inp.select();
+  }
+  if (navigator.share){
+    navigator.share({ title: 'Ice time picks', text: text, url: url }).catch(function(e){ if (!e || e.name !== 'AbortError') fallback(); });
+  } else fallback();
+}
+function byWhen(a, b){ var x = a.date + (a.start || ''), y = b.date + (b.start || ''); return x < y ? -1 : x > y ? 1 : 0; }
 
 // ---------- shared bits ----------
 function el(tag, cls, text){ var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
 function colorize(e, s){ e.style.setProperty('--c', 'var(--' + s.rk + ')'); e.style.setProperty('--cbg', 'var(--' + s.rk + '-bg)'); }
 function srExtra(s){
   return el('span', 'sr', ', ' + [fmtLong(s.date), s.allDay ? 'all day' : 'until ' + fmtTimeFull(s.end), s.adult ? 'adult only' : '',
-    s.coached ? KIND_LABEL[s.kind] : '', s.past ? 'already over' : ''].filter(Boolean).join(', '));
+    s.coached ? KIND_LABEL[s.kind] : '', isFav(s) ? 'in your favorites' : '', s.past ? 'already over' : ''].filter(Boolean).join(', '));
+}
+var STAR_PATH = 'M10 1.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8L10 14.9l-5.2 2.7 1-5.8L1.6 7.7l5.8-.8z';
+// Decorative star (its meaning is always spelled out in text next to it or in a screen reader label).
+function starIcon(on, cls){
+  var ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg'), p = document.createElementNS(ns, 'path');
+  svg.setAttribute('viewBox', '0 0 20 20'); svg.setAttribute('class', 'star' + (on ? '' : ' off') + (cls ? ' ' + cls : ''));
+  svg.setAttribute('aria-hidden', 'true'); svg.setAttribute('focusable', 'false');
+  p.setAttribute('d', STAR_PATH); svg.append(p);
+  return svg;
 }
 // Shared look for blocks and chips: rink color, adult stripes, clinic/camp outline and pill.
 function dress(e, s){
@@ -605,11 +822,13 @@ function dress(e, s){
   if (s.coached) e.classList.add('coached');
   if (s.past) e.classList.add('past');
   if (s.full) e.classList.add('full');
+  if (isFav(s)) e.classList.add('fav');
 }
 function pill(s){ return s.coached ? el('span', 'pill', KIND_LABEL[s.kind]) : null; }
 function rinkShort(s){ return RINK[s.rk] ? RINK[s.rk].short : ''; }
 function chipFor(s, prefix){
   var c = el('button', 'chip'); c.type = 'button'; dress(c, s);
+  if (isFav(s)) c.append(starIcon(true));
   var p = pill(s); if (p) c.append(p);
   c.append(document.createTextNode(prefix + (s.adult ? 'Adult: ' : '') + s.title + ' ' + rinkShort(s)));
   c.append(srExtra(s));
@@ -668,6 +887,7 @@ function renderWeek(){
       t.append(document.createTextNode((s.adult ? 'Adult: ' : '') + s.title)); b.append(t);
       b.append(el('span', 's', fmtTime(s.start) + ' ' + rinkShort(s)));
       var sl = spotsShort(s); if (sl) b.append(el('span', 's sp', sl));
+      if (isFav(s)) b.append(starIcon(true, 'favmark'));
       b.append(srExtra(s));
       b.addEventListener('click', function(){ openDetail(s); });
       col.append(b);
@@ -679,9 +899,29 @@ function renderWeek(){
     grid.append(col);
   });
   main.append(grid);
-  var ti = days.indexOf(TODAY), tc = grid.querySelectorAll('.col')[ti];
-  main.scrollLeft = (ti > 0 && tc) ? tc.offsetLeft - grid.querySelector('.times').offsetWidth : 0;
-  if (!shown){
+  var ti = days.indexOf(TODAY);
+  // Favorites and shared picks: start at the first day that has one (today or later if possible).
+  if ((state.shared || state.favOnly) && shown){
+    var has = days.map(function(d){ return sessionsOn(d).length > 0; });
+    var fi = has.findIndex(function(h, i){ return h && days[i] >= TODAY; });
+    ti = fi > -1 ? fi : has.indexOf(true);
+  }
+  var tc = grid.querySelectorAll('.col')[ti];
+  // With nothing to show, stay at the left edge so the centered message is on screen.
+  main.scrollLeft = (shown && ti > 0 && tc) ? tc.offsetLeft - grid.querySelector('.times').offsetWidth : 0;
+  if (!shown && (state.shared || state.favOnly)){
+    // Favorites can be weeks apart, so offer a jump to the next one instead of a dead end.
+    var picks = S.filter(function(s){ return visible(s) && !s.past; }).sort(byWhen);
+    var next = picks.filter(function(s){ return s.date > days[6]; })[0] || picks.filter(function(s){ return s.date < days[0]; })[0];
+    var box = el('div', 'weekmsg', (state.shared ? 'None of the shared picks' : 'None of your favorites') + ' fall in this week.');
+    if (next){
+      var jb = el('button', 'btn', (next.date > days[6] ? 'Next one: ' : 'Earlier one: ') + DAYS[d2(next.date).getUTCDay()] + ' ' + fmtShort(next.date));
+      jb.type = 'button';
+      jb.addEventListener('click', function(){ state.anchor = next.date; render(); });
+      box.append(jb);
+    }
+    main.append(box);
+  } else if (!shown){
     var any = S.some(function(s){ return s.date >= days[0] && s.date <= days[6]; });
     var msg = (days[6] < FIRST || days[0] > LAST) ? 'No data for this week. The scraper covered ' + fmtShort(FIRST) + ' to ' + fmtShort(LAST) + '.'
       : any ? 'No sessions this week with the current filters.' + (S.some(function(s){ return s.date >= days[0] && s.date <= days[6] && passesOther(s) && schoolHidden(s); }) ? ' Some are hidden by the school filters.' : '')
@@ -726,9 +966,11 @@ function renderMonth(){
       var dn = el('button', 'dnum'); dn.type = 'button';
       dn.append(el('span', null, String(d2(day).getUTCDate())));
       var dots = el('span', 'dots');
-      list.forEach(function(s){ var i = el('i', s.adult ? 'adult' : s.coached ? 'coached' : ''); colorize(i, s); dots.append(i); });
+      list.forEach(function(s){ var i = el('i', s.adult ? 'adult' : s.coached ? 'coached' : ''); if (isFav(s)) i.classList.add('fav'); colorize(i, s); dots.append(i); });
+      var nf = list.filter(isFav).length;
       dn.append(dots);
-      dn.append(el('span', 'sr', ' ' + fmtLong(day) + ', ' + list.length + ' session' + (list.length === 1 ? '' : 's') + ', open this week'));
+      dn.append(el('span', 'sr', ' ' + fmtLong(day) + ', ' + list.length + ' session' + (list.length === 1 ? '' : 's') +
+        (nf ? ', ' + nf + ' in your favorites' : '') + ', open this week'));
       dn.addEventListener('click', function(){ state.anchor = day; setView('week'); });
       cell.append(dn);
       var MAX = 4;
@@ -753,7 +995,9 @@ function openDetail(s){
   var dlg = $('dlg'); dlg.textContent = ''; colorize(dlg, s);
   var head = el('div', 'd-head' + (s.adult ? ' adult' : ''));
   head.append(el('div', 'd-rink', s.rink));
-  var h2 = el('h2', null, s.title); h2.id = 'dTitle'; head.append(h2);
+  var h2 = el('h2', 'd-title'); h2.id = 'dTitle';
+  var tstar = starIcon(true); tstar.style.display = isFav(s) ? '' : 'none';
+  h2.append(tstar, el('span', null, s.title)); head.append(h2);
   head.append(el('div', 'd-when', fmtLong(s.date) + ', ' + (s.allDay ? 'daily times are on the camp page' : fmtTimeFull(s.start) + ' to ' + fmtTimeFull(s.end))));
   if (s.coached) head.append(el('span', 'd-kind', KIND_LABEL[s.kind]));
   var x = el('button', 'd-close', '\u00d7'); x.type = 'button'; x.setAttribute('aria-label', 'Close');
@@ -794,6 +1038,21 @@ function openDetail(s){
       : /camp's page|clinic page/i.test(s.urlLabel) ? 'Open the ' + (s.kind === 'camp' ? 'camp' : 'clinic') + ' page' : 'Book this session';
     body.append(book);
   }
+  // Star toggle: one tap on or off, saved on this phone only.
+  var fb = el('button', 'favbtn'); fb.type = 'button';
+  function syncFavBtn(){
+    var on = isFav(s);
+    fb.textContent = '';
+    fb.append(starIcon(on), el('span', null, on ? 'Remove from favorites' : 'Add to favorites'));
+    fb.setAttribute('aria-pressed', String(on));
+    tstar.style.display = on ? '' : 'none';
+  }
+  fb.addEventListener('click', function(){
+    toggleFav(s); syncFavBtn();
+    var keep = $('main').scrollTop; render(); $('main').scrollTop = keep;
+  });
+  syncFavBtn();
+  body.append(fb);
   var adds = el('div', 'adds');
   var ics = el('button', 'btn', 'Add to my calendar (.ics)'); ics.type = 'button';
   ics.addEventListener('click', function(){ downloadIcs(s); });
@@ -922,6 +1181,19 @@ if (TODAY > LAST){
   var b2 = $('banner'); b2.hidden = false;
   b2.textContent = 'This schedule was last updated ' + staleAge + ' days ago. Times and spots may have changed, so check with the rink before you go.';
 }
+// Opened from a shared link: jump to the week of the first upcoming pick.
+function startShared(){
+  SHARED = sharedSet();
+  var first = keysListedUpcoming(state.shared).map(function(k){ return BY_KEY[k]; }).sort(byWhen)[0];
+  if (first){ state.anchor = first.date; if (state.view === 'month') state.view = 'week'; }
+}
+if (state.shared) startShared();
+window.addEventListener('hashchange', function(){
+  var m = location.hash.match(/(?:^#|&)picks=([a-z0-9.]*)/);
+  if (!m) return;
+  state.shared = cleanKeys(m[1].split('.')).filter(function(k){ return keyDate(k) >= TODAY; });
+  startShared(); syncClose(); setView(state.view);
+});
 buildFilters();
 buildFooter();
 setView(state.view);

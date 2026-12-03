@@ -23,6 +23,19 @@ too close to school") read it, and so does the count in the markdown summary. Ed
 semester and re-run; no code changes. The run stops with a plain message if the file is malformed.
 It deliberately does not name the school: the repo and the page are public.
 
+## Favorites
+
+Tap a session, then "Add to favorites" to star it. Stars are saved in that phone's browser only
+(no accounts, nothing sent anywhere), so each family member has their own. "Favorites only" in the
+filter panel shows just the starred sessions and ignores every other switch. "Share my picks" makes
+a link like `.../#picks=gi2612050630o.te2612061530o`; opening it shows those picks with an "Add
+these to my favorites" button. The picks ride in the part of the link after `#`, which browsers
+never send to the server.
+
+Each star is keyed by rink, date, start time and kind (open ice, clinic, camp), not by row
+position, so stars survive every refresh. A session that moves to a new time, or disappears, shows
+as "no longer listed" until its date passes. Stars drop off on their own once their date is past.
+
 ## Re-run it (weekly)
 
 From `Z:\Github\iceTimeOpportunities`:
@@ -99,5 +112,6 @@ rink's section fails with a message and the rest of the run still completes.
 - AZ Ice adds a rink or changes facility numbers: `DAYSMART_RINKS` in `sources/daysmart.mjs`.
 - Sportified changes its page layout: `parseRows` and `parseProduct` in `sources/sportified.mjs`.
 - Ice Den moves its pages: the page addresses are in `ICEDEN_RINKS` at the top of `sources/iceden.mjs`.
-- Adding a rink to the page: give it a key, color and short name in `RINKS` at the top of
-  `calendar.mjs` (three spare colors are listed there).
+- Adding a rink to the page: give it a key, a new two-letter code, color and short name in `RINKS`
+  at the top of `calendar.mjs` (three spare colors are listed there). Never change an existing
+  rink's code: saved stars and shared links use it.
