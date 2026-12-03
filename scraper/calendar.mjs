@@ -285,8 +285,28 @@ h1{font-size:17px;margin:0 8px 0 0;white-space:nowrap}
 .star path{fill:var(--star);stroke:var(--star-edge);stroke-width:1.6;stroke-linejoin:round}
 .star.off path{fill:none;stroke:currentColor}
 :root{--star:#f59e0b;--star-edge:#92400e}
-.ev .favmark{position:absolute;top:3px;right:3px;font-size:12px}
-.ev.fav .t{padding-right:13px}
+/* Star toggle in a week card's top-right corner. The card body and the star are sibling buttons
+   (a button inside a button is invalid and breaks screen readers). */
+.evstar{position:absolute;top:0;right:0;z-index:1;width:26px;height:26px;margin:0;padding:4px;border:0;border-radius:0 6px 0 6px;
+  background:none;color:var(--muted);display:flex;align-items:flex-start;justify-content:flex-end;font-size:14px;line-height:1;cursor:pointer}
+.evstar:hover{background:rgba(255,255,255,.7)}
+.evstar:focus-visible{outline-offset:-3px}
+.evstar .star.off path{stroke-width:1.8}
+.ev .t{padding-right:16px}
+/* Touch screens: a 32px target, and no star at all on cards too narrow or short to hold one without
+   crowding the title (the details popup still has the full-size star button). */
+@media (pointer:coarse){
+  .evstar{width:32px;height:32px;padding:5px}
+  @container (max-width:76px) or (max-height:31px){
+    .evstar{display:none}
+    .ev .t{padding-right:0}
+  }
+}
+.toast{position:fixed;left:50%;bottom:calc(16px + env(safe-area-inset-bottom,0px));z-index:30;transform:translate(-50%,8px);max-width:calc(100vw - 32px);
+  background:var(--ink);color:#fff;padding:8px 16px;border-radius:999px;font-size:14px;font-weight:600;box-shadow:0 6px 20px rgba(0,0,0,.25);
+  display:flex;align-items:center;gap:8px;opacity:0;transition:opacity .15s,transform .15s;pointer-events:none}
+.toast.on{opacity:1;transform:translate(-50%,0)}
+.toast:empty{display:none}
 .chip .star{font-size:11px;margin-right:3px}
 .mo .dots i.fav{width:11px;height:11px;border-radius:0;margin:-1px -1px 0;clip-path:polygon(50% 0,61% 35%,98% 35%,68% 57%,79% 91%,50% 70%,21% 91%,32% 57%,2% 35%,39% 35%)}
 .mo .dots i.fav.coached{box-shadow:none;background:var(--c)}
@@ -309,6 +329,8 @@ h1{font-size:17px;margin:0 8px 0 0;white-space:nowrap}
 .favbtn:hover{background:#fef3c7}
 
 main{flex:1;min-height:0;overflow:auto;position:relative;-webkit-overflow-scrolling:touch}
+/* main is only ever focused by script or by Safari after a tap (never by Tab), so no ring around the whole calendar. */
+main:focus{outline:none}
 
 /* ---- week ---- */
 .wk{display:grid;grid-template-columns:var(--timecol) repeat(7,var(--daycol));min-width:max-content}
@@ -329,10 +351,13 @@ main{flex:1;min-height:0;overflow:auto;position:relative;-webkit-overflow-scroll
 .now{position:absolute;left:0;right:0;height:2px;background:var(--now);z-index:2;pointer-events:none}
 .now::before{content:"";position:absolute;left:-5px;top:-4px;width:10px;height:10px;border-radius:50%;background:var(--now)}
 
-.ev{position:absolute;z-index:1;border:0;display:flex;flex-direction:column;justify-content:flex-start;align-items:stretch;border-left:4px solid var(--c);background:var(--cbg);color:var(--ink);border-radius:6px;
-  padding:3px 5px;text-align:left;overflow:hidden;cursor:pointer;font-size:12px;line-height:1.25;box-shadow:0 0 0 1px #fff}
+.ev{position:absolute;z-index:1;border-left:4px solid var(--c);background:var(--cbg);color:var(--ink);border-radius:6px;
+  overflow:hidden;font-size:12px;line-height:1.25;box-shadow:0 0 0 1px #fff;container-type:size}
+.ev-open{display:flex;flex-direction:column;justify-content:flex-start;align-items:stretch;width:100%;height:100%;margin:0;border:0;border-radius:0;
+  background:none;color:inherit;font:inherit;padding:3px 5px;text-align:left;cursor:pointer}
+.ev-open:focus-visible{outline-offset:-3px}
 .ev:hover{filter:brightness(.96);z-index:3}
-.ev:focus-visible{z-index:3}
+.ev:focus-within{z-index:3}
 .ev .t{font-weight:700;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ev .s{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ev.adult{background:repeating-linear-gradient(135deg,#eef0f3 0 6px,#e4e7eb 6px 12px);color:#4b5563;border-left-color:#9ca3af}
@@ -455,6 +480,7 @@ dd.full{color:#b91c1c}
 <footer id="foot"></footer>
 
 <dialog id="dlg" aria-labelledby="dTitle"></dialog>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script id="data" type="application/json">/*__DATA__*/</script>
 <script>
@@ -880,21 +906,23 @@ function renderWeek(){
     if (day < FIRST || day > LAST) col.classList.add('out');
     var list = sessionsOn(day).filter(function(s){ return !s.allDay; }); shown += list.length;
     layoutLanes(list).forEach(function(p){
-      var s = p.s, b = el('button', 'ev');
-      b.type = 'button'; dress(b, s);
+      // The card is a box holding two buttons side by side: the body opens details, the star toggles.
+      var s = p.s, w = el('div', 'ev'), b = el('button', 'ev-open');
+      w.dataset.fav = s.fav; dress(w, s);
       var top = (mins(s.start) - H0*60) / 60, len = Math.max(20, mins(s.end) - mins(s.start)) / 60;
-      b.style.top = 'calc(' + top + ' * var(--hour) + 1px)';
-      b.style.height = 'calc(' + len + ' * var(--hour) - 2px)';
-      b.style.left = 'calc(' + (p.lane / p.lanes * 100) + '% + 2px)';
-      b.style.width = 'calc(' + (100 / p.lanes) + '% - 4px)';
+      w.style.top = 'calc(' + top + ' * var(--hour) + 1px)';
+      w.style.height = 'calc(' + len + ' * var(--hour) - 2px)';
+      w.style.left = 'calc(' + (p.lane / p.lanes * 100) + '% + 2px)';
+      w.style.width = 'calc(' + (100 / p.lanes) + '% - 4px)';
+      b.type = 'button';
       var t = el('span', 't'); var pl = pill(s); if (pl) t.append(pl);
       t.append(document.createTextNode((s.adult ? 'Adult: ' : '') + s.title)); b.append(t);
       b.append(el('span', 's', fmtTime(s.start) + ' ' + rinkShort(s)));
       var sl = spotsShort(s); if (sl) b.append(el('span', 's sp', sl));
-      if (isFav(s)) b.append(starIcon(true, 'favmark'));
       b.append(srExtra(s));
       b.addEventListener('click', function(){ openDetail(s); });
-      col.append(b);
+      w.append(b, cardStar(s));
+      col.append(w);
     });
     if (day === TODAY && NOW_MIN >= H0*60 && NOW_MIN <= H1*60){
       var n = el('div', 'now'); n.style.top = 'calc(' + ((NOW_MIN - H0*60) / 60) + ' * var(--hour))';
@@ -936,6 +964,34 @@ function renderWeek(){
   $('prevBtn').setAttribute('aria-label', 'Previous week'); $('nextBtn').setAttribute('aria-label', 'Next week');
   $('prevBtn').disabled = addDays(ws, -1) < FIRST;
   $('nextBtn').disabled = addDays(ws, 7) > LAST;
+}
+
+// Star toggle on a week card. Redraws the calendar (counts, favorites-only view), keeps the scroll
+// position, and puts keyboard focus back on the same star so a keyboard user doesn't lose their place.
+function cardStar(s){
+  var on = isFav(s), fb = el('button', 'evstar'); fb.type = 'button';
+  fb.setAttribute('aria-pressed', String(on));
+  fb.setAttribute('aria-label', 'Add ' + (s.adult ? 'Adult: ' : '') + s.title + ' at ' + rinkShort(s) + ' on ' + fmtLong(s.date) + ', ' +
+    fmtTimeFull(s.start) + ' to favorites');
+  fb.append(starIcon(on));
+  fb.addEventListener('click', function(e){
+    e.stopPropagation();
+    toggleFav(s);
+    var m = $('main'), top = m.scrollTop, left = m.scrollLeft;
+    render(); m.scrollTop = top; m.scrollLeft = left;
+    var again = m.querySelector('.ev[data-fav="' + s.fav + '"] .evstar');
+    (again || m).focus({ preventScroll: true });
+    toast(isFav(s), isFav(s) ? 'Added to favorites' : 'Removed from favorites');
+  });
+  return fb;
+}
+var toastTimer = 0;
+function toast(on, text){
+  var t = $('toast'); t.textContent = ''; t.classList.remove('on');
+  t.append(starIcon(on), el('span', null, text));
+  void t.offsetWidth; t.classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(function(){ t.classList.remove('on'); }, 1800);
 }
 
 // Side-by-side columns for sessions that overlap in time on the same day.
