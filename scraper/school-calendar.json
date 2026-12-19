@@ -6,8 +6,9 @@
     "travel: minutes for each step around a session on a school day. Change any number and re-run.",
     "  Morning session: end of session, plus gearOffMinutes, plus the drive from that rink home, plus showerMinutes, plus homeToSchoolMinutes, must land at or before the bell. Otherwise it is hidden as too close to school.",
     "  Afternoon session: end of school, plus the drive to that rink, plus gearOnMinutes, must land at or before the session starts. Otherwise it is hidden as too close to school.",
-    "  driveMinutes: one number per rink, door to door from home, in typical weekday rush-hour traffic, rounded up to the nearest 5. The same number is used both ways.",
-    "  The afternoon drive uses the home-to-rink number because school and home are in the same neighborhood. If the drive from school is longer or shorter, change that rink's number.",
+    "  driveMinutes: one number per rink, in minutes. Source: Google Maps driving directions for a school-day Tuesday, taking the top of Google's \"typically X to Y min\" range (checked 2026-12-19). Each rink was looked up three ways: home to rink leaving 6:30am, rink to home leaving 7:00am, and school to rink leaving 3:00pm. The number here is the longest of the three, and it is used for every leg.",
+    "  homeToSchoolMinutes: Google Maps, home to school leaving 7:30am, top of the typical range.",
+    "  To re-check a rink: Google Maps, Directions, Depart at, pick a school-day time, and read the top of the \"typically\" range.",
     "  A rink missing from driveMinutes uses the longest drive listed, so a new rink is never treated as closer than it is. Add it here when one is added.",
     "Adult-only sessions are never hidden by the school filters: they are for a parent, not the boys.",
     "noSchool: whole days off (breaks, holidays). Add one entry per break; 'to' may equal 'from' for a single day.",
@@ -24,15 +25,15 @@
     "gearOnMinutes": 20,
     "gearOffMinutes": 15,
     "showerMinutes": 20,
-    "homeToSchoolMinutes": 10,
+    "homeToSchoolMinutes": 16,
     "driveMinutes": {
-      "Ice Den Chandler": 15,
+      "Ice Den Chandler": 14,
       "Mountain America Community Iceplex (Tempe)": 30,
-      "AZ Ice Gilbert": 30,
-      "Coyotes Community Ice Center (Mesa)": 30,
+      "AZ Ice Gilbert": 50,
+      "Coyotes Community Ice Center (Mesa)": 40,
       "AZ Ice Arcadia": 35,
-      "Ice Den Scottsdale": 55,
-      "AZ Ice Peoria": 60
+      "Ice Den Scottsdale": 50,
+      "AZ Ice Peoria": 80
     }
   },
   "noSchool": [

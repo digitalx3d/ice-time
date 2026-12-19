@@ -5,17 +5,18 @@
 // Camps are "call to action" cards on each rink's camps page, mostly run by outside companies,
 // with dates but no times; they come through as all-day entries.
 //
-// Adult stick time and adult open hockey (18+) are not read, because they can't be. Each rink's
-// adult stick time and adult open hockey pages carry the rules and price but no dates; the dates
-// live only in Mindbody. Checked 2026-12-19: Mindbody's public schedule page
-// (clients.mindbodyonline.com/classic/ws) answers every automated read with a Cloudflare
-// "Security Check" (HTTP 403, needs JavaScript), and its consumer site loads the schedule from an
-// API that requires a token. We do not get around a block, so the page says where to look instead
-// (ADULT_NOTE below). If Mindbody ever serves that schedule as plain HTML, read it here and mark
-// it eligibility 'not-open' so it lands behind "Show adult-only".
-// The rinks' SportsEngine calendar feeds were empty when this was written (2026-12-01).
+// Adult stick time and adult open hockey (18+) come from each page's event feed. Every
+// SportsEngine page with a "SCHEDULE" box publishes the same events as an iCalendar feed at
+// /ical_feed?tags=<page id> (the page's own "iCal" link). The box itself loads after the page
+// opens, so a plain read of the page doesn't show it; the feed is the rink's public calendar.
+// Booking is through the page's "Book adult hockey sessions" button (Mindbody); we link the page.
+// Women's sessions are left out, as they are at the other rinks.
+// The youth pages publish feeds too. Those are read as a backup: a feed session only lands on
+// the calendar when no sign-up form already listed the same rink, date and start time, because
+// the form carries the price and the registration link.
 
-import { fetchText, dayName, prettyTime, stripHtml, seriesText, monthNumber, inferDate, addDays } from '../lib.mjs';
+import { politeFetch, fetchText, dayName, prettyTime, stripHtml, seriesText, monthNumber, inferDate, addDays } from '../lib.mjs';
+import { icalOccurrences } from '../ical.mjs';
 
 export const ICEDEN_RINKS = [
   {
@@ -24,7 +25,11 @@ export const ICEDEN_RINKS = [
     youth: '/page/show/2711738-youth-hockey-programs',
     clinics: '/page/show/2820404-youth-hockey-skills-clinics',
     camps: '/page/show/2791173-hockey-camps',
-    adultPages: ['/adult-stick-time', '/adult-open-hockey'],
+    feeds: [
+      { tag: 2703970, page: '/adult-stick-time', adult: true },
+      { tag: 2703965, page: '/adult-open-hockey', adult: true },
+      { tag: 2711738, page: '/page/show/2711738-youth-hockey-programs' },
+    ],
   },
   {
     rink: 'Ice Den Scottsdale',
@@ -32,7 +37,11 @@ export const ICEDEN_RINKS = [
     youth: '/page/show/2678497-youth-hockey-programs',
     clinics: '/page/show/2808810-youth-hockey-skills-clinics',
     camps: '/page/show/2678494-hockey-camps',
-    adultPages: ['/adult-stick-time', '/adult-open-hockey'],
+    feeds: [
+      { tag: 2670407, page: '/adult-stick-time', adult: true },
+      { tag: 2670384, page: '/adult-open-hockey', adult: true },
+      { tag: 2678497, page: '/page/show/2678497-youth-hockey-programs' },
+    ],
   },
 ];
 
@@ -256,15 +265,85 @@ async function readCamps({ site, ctx }) {
   return { sessions, gaps };
 }
 
-// Shown in the page's "what couldn't be read" list, so the missing adult sessions are explained.
-const ADULT_NOTE =
-  "Ice Den Chandler and Ice Den Scottsdale adult stick time and adult open hockey: the dates are only in Mindbody, the rinks' booking system, which turns automated readers away, so they are not on this calendar. Check " +
-  ICEDEN_RINKS.map((r) => r.adultPages.map((p) => r.base + p).join(' and ')).join(', or ') +
-  ' (each has a "Book adult hockey sessions" link).';
+// One page's event feed. Adult sessions are marked 'not-open' so they sit behind "Show
+// adult-only" and are never hidden by the school filters. Youth sessions keep only the
+// skater's level and skip anything a sign-up form already listed.
+async function readFeed({ site, feed, ctx, taken }) {
+  const sessions = [];
+  const gaps = [];
+  const feedUrl = `${site.base}/ical_feed?tags=${feed.tag}`;
+  const pageUrl = site.base + feed.page;
+  const res = await politeFetch(feedUrl, { accept: 'text/calendar, text/plain, */*' });
+  if (!res.ok) throw new Error(`HTTP ${res.status} for ${feedUrl}`);
+  const text = await res.text();
+  if (!/BEGIN:VCALENDAR/.test(text)) throw new Error(`not a calendar feed: ${feedUrl}`);
+  const { occurrences, unknownRules } = icalOccurrences(text, { start: ctx.start, end: ctx.end });
+  ctx.log(`  Ice Den: ${site.rink} ${feed.adult ? 'adult' : 'youth'} feed ${feed.tag}, ${occurrences.length} event(s) in range`);
+  if (unknownRules) gaps.push(`${site.rink}: ${unknownRules} repeating event(s) on ${pageUrl} use a pattern this calendar can't expand; check that page's schedule by hand.`);
+
+  for (const o of occurrences) {
+    if (o.allDay || !o.start || !o.end) continue;
+    if (!inWindow(o.date, o.end, ctx)) continue;
+    const name = o.summary.replace(/\s+/g, ' ').trim();
+    if (/women|girls|ladies/i.test(name)) continue;
+    const eventUrl = o.description.match(/https?:\/\/\S+\/event\/show\/\d+/)?.[0]?.replace(/^http:/, 'https:');
+    const id = o.uid.replace(/^event_|_ngin\.com$/g, '');
+
+    let s;
+    if (feed.adult) {
+      const fifty = /50\s*\+/.test(name);
+      s = {
+        kind: 'open',
+        type: /stick/i.test(name) ? 'Adult stick time' : 'Adult open hockey',
+        programName: name,
+        ages: fifty ? '50 and over' : '18 and over',
+        eligibility: 'not-open',
+        price: '$16.00',
+        url: pageUrl,
+        urlLabel: "Rink's adult page (Book adult hockey sessions button)",
+        notes: [
+          '90-minute session, adults only. Register online in advance; no drop-ins',
+          /stick/i.test(name) ? 'No scrimmages during stick time' : 'Pickup game',
+          'Full gear strongly recommended; helmet, own skates and gloves required. Goalies free (up to 4)',
+        ].join('. '),
+      };
+    } else {
+      const level = name.replace(/youth stick time/i, '').trim();
+      const fit = levelFit(level, ctx.kidAge);
+      if (fit === 'no') continue;
+      if (taken.has(`${site.rink}|${o.date}|${o.start}`)) continue;
+      s = {
+        kind: 'open',
+        type: 'Youth stick time (coached)',
+        programName: name,
+        ages: `${level} level`,
+        eligibility: fit === 'open' ? 'open' : 'unclear',
+        price: "See the rink's page",
+        url: eventUrl || pageUrl,
+        urlLabel: "Rink's event page",
+        notes: 'Register online in advance; no drop-ins. Listed on the rink\'s calendar; sign up from its youth hockey page',
+      };
+    }
+    sessions.push({
+      rink: site.rink,
+      date: o.date,
+      day: dayName(o.date),
+      start: o.start,
+      end: o.end,
+      time: `${prettyTime(o.start)}-${prettyTime(o.end)}`,
+      spots: 'Not shown',
+      series: '',
+      source: 'iceden-feed',
+      sourceId: `${id}-${o.date}-${o.start}`,
+      ...s,
+    });
+  }
+  return { sessions, gaps };
+}
 
 export async function scrapeIceDen(ctx) {
   const sessions = [];
-  const gaps = [ADULT_NOTE];
+  const gaps = [];
   for (const site of ICEDEN_RINKS) {
     // One after another, never in parallel, so the one-request-per-second pacing holds.
     for (const part of [
@@ -275,6 +354,17 @@ export async function scrapeIceDen(ctx) {
       const r = await part();
       sessions.push(...r.sessions);
       gaps.push(...r.gaps);
+    }
+    // Feeds last, so youth sessions already listed by a sign-up form are skipped.
+    const taken = new Set(sessions.map((s) => `${s.rink}|${s.date}|${s.start}`));
+    for (const feed of site.feeds) {
+      try {
+        const r = await readFeed({ site, feed, ctx, taken });
+        sessions.push(...r.sessions);
+        gaps.push(...r.gaps);
+      } catch (err) {
+        gaps.push(`${site.rink}: could not read the schedule on ${site.base + feed.page} (${err.message}); check it by hand.`);
+      }
     }
   }
   return { sessions, gaps };

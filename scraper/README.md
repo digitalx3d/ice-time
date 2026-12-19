@@ -18,8 +18,9 @@ short appendix.
 ## School hours (edit each semester)
 
 `scraper/school-calendar.json` holds the school week, breaks and early-release days, and the
-travel numbers: minutes to get gear on (20) and off (15), a shower (20), home to school (10), and
-one rush-hour drive time per rink from home. The calendar page's two school switches ("Hide
+travel numbers: minutes to get gear on (20) and off (15), a shower (20), home to school (16), and
+one drive time per rink. The drive times come from Google Maps for a school-day morning and
+afternoon, taking the top of Google's "typically" range (see `_howToEdit` in the file). The calendar page's two school switches ("Hide
 sessions during school" and "Hide sessions too close to school") read it, and so does the count in
 the markdown summary. Edit it for a new semester and re-run; no code changes. The run stops with a
 plain message if the file is malformed. It deliberately names no school, address or neighborhood:
@@ -120,10 +121,13 @@ next run looks up. `sessions.json` holds only public rink schedules, nothing per
   hockey and skills clinic pages (a table of date, division, time). Only the boys' division
   (Bantam, or the Advanced clinic level) is kept. Camps come from the cards on each rink's
   camps page; they are run by outside companies and list dates but not times, so they show as
-  all-day entries. Adult stick time and adult open hockey (18 and over) are not read: the rinks'
-  adult pages list no dates, and the dates live in Mindbody, whose public schedule answers
-  automated reads with a Cloudflare bot check (checked 2026-12-19). We don't get around that, so
-  the page's "What this data misses" list points to the rinks' adult pages instead.
+  all-day entries. Adult stick time and adult open hockey (18 and over) come from the
+  "SCHEDULE" box on each rink's adult pages, read through that box's public iCal feed
+  (`/ical_feed?tags=<page id>`, the box's own "iCal" link; `scraper/ical.mjs` expands the
+  repeating events). They are adult-only, so they sit behind "Show adult-only" and ignore the
+  school filters. Women's sessions are left out. Booking stays on the rink's page (Mindbody).
+  The youth hockey pages have the same feed; it is read as a backup and only adds sessions
+  no sign-up form already listed.
 - **Coyotes Community Ice Center (Mesa):** no stick time program. Clinics are read from the
   home page ("Date: ... Time: ... Cost: ...") and the clinic pages in its site map. Best
   effort.

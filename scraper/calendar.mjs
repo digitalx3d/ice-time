@@ -1236,7 +1236,7 @@ function buildFooter(){
       ' minutes to get gear on has to fit before the session starts. "Too close to school" hides sessions that don\'t fit.'));
     var dl = Object.keys(tr.driveMinutes).sort(function(a, b){ return tr.driveMinutes[a] - tr.driveMinutes[b]; })
       .map(function(k){ var r = D.rinks.filter(function(x){ return x.name === k || k.indexOf(x.short) > -1; })[0]; return (r ? r.short : k) + ' ' + tr.driveMinutes[k]; });
-    su.append(el('li', null, 'Drive from home in weekday rush hour, in minutes: ' + dl.join(', ') + '.'));
+    su.append(el('li', null, 'Drive time per rink, in minutes (Google Maps, typical school-day morning and after-school traffic, top of the range): ' + dl.join(', ') + '.'));
     su.append(el('li', null, 'Adult-only sessions are never hidden by these filters.'));
     sc.shortDays.forEach(function(x){ su.append(el('li', null, fmtShort(x.date) + ': ' + x.label + ', school ' + fmtTimeFull(x.start) + ' to ' + fmtTimeFull(x.end) + '.')); });
     sc.noSchool.forEach(function(x){ su.append(el('li', null, x.label + ': ' + fmtShort(x.from) + (x.to !== x.from ? ' to ' + fmtShort(x.to) : '') + ', nothing hidden.')); });
