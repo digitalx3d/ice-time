@@ -2,23 +2,54 @@
   "_howToEdit": [
     "School hours used by the calendar's two school filters. Edit this file for a new semester; no code changes needed.",
     "Times are 24-hour Arizona time (\"14:45\" is 2:45pm). Dates are YYYY-MM-DD.",
-    "normalDays: the usual school week. bufferMinutes: travel and gear time, applied before the morning bell and after release.",
+    "normalDays: the usual school week. start is the morning bell; end is when the last class is excused.",
+    "travel: minutes for each step around a session on a school day. Change any number and re-run.",
+    "  Morning session: end of session, plus gearOffMinutes, plus the drive from that rink home, plus showerMinutes, plus homeToSchoolMinutes, must land at or before the bell. Otherwise it is hidden as too close to school.",
+    "  Afternoon session: end of school, plus the drive to that rink, plus gearOnMinutes, must land at or before the session starts. Otherwise it is hidden as too close to school.",
+    "  driveMinutes: one number per rink, door to door from home, in typical weekday rush-hour traffic, rounded up to the nearest 5. The same number is used both ways.",
+    "  The afternoon drive uses the home-to-rink number because school and home are in the same neighborhood. If the drive from school is longer or shorter, change that rink's number.",
+    "  A rink missing from driveMinutes uses the longest drive listed, so a new rink is never treated as closer than it is. Add it here when one is added.",
+    "Adult-only sessions are never hidden by the school filters: they are for a parent, not the boys.",
     "noSchool: whole days off (breaks, holidays). Add one entry per break; 'to' may equal 'from' for a single day.",
     "shortDays: days with different hours (early release, late start). They override normalDays on that date.",
-    "Weekends and noSchool days are never filtered."
+    "Weekends and noSchool days are never filtered.",
+    "The summer break end date (2027-08-01) is a placeholder: set it to the day before the first day of the 2027-28 school year."
   ],
-  "bufferMinutes": 45,
   "normalDays": {
     "weekdays": ["Mon", "Tue", "Wed", "Thu", "Fri"],
-    "start": "07:30",
+    "start": "08:00",
     "end": "14:45"
   },
+  "travel": {
+    "gearOnMinutes": 20,
+    "gearOffMinutes": 15,
+    "showerMinutes": 20,
+    "homeToSchoolMinutes": 10,
+    "driveMinutes": {
+      "Ice Den Chandler": 15,
+      "Mountain America Community Iceplex (Tempe)": 30,
+      "AZ Ice Gilbert": 30,
+      "Coyotes Community Ice Center (Mesa)": 30,
+      "AZ Ice Arcadia": 35,
+      "Ice Den Scottsdale": 55,
+      "AZ Ice Peoria": 60
+    }
+  },
   "noSchool": [
-    { "from": "2026-12-18", "to": "2027-01-06", "label": "Winter break" }
+    { "from": "2026-12-21", "to": "2027-01-06", "label": "Winter break" },
+    { "from": "2027-01-18", "to": "2027-01-18", "label": "Martin Luther King Jr. Day" },
+    { "from": "2027-02-15", "to": "2027-02-15", "label": "Presidents Day" },
+    { "from": "2027-03-08", "to": "2027-03-17", "label": "Spring break" },
+    { "from": "2027-05-29", "to": "2027-08-01", "label": "Summer break" }
   ],
   "shortDays": [
-    { "date": "2026-12-17", "start": "07:30", "end": "11:30", "label": "Early release, last day before winter break" },
-    { "date": "2027-01-07", "start": "07:30", "end": "11:30", "label": "Early release" },
-    { "date": "2027-01-08", "start": "07:30", "end": "11:30", "label": "Early release" }
+    { "date": "2026-12-17", "start": "08:00", "end": "11:30", "label": "Early release, finals" },
+    { "date": "2026-12-18", "start": "08:00", "end": "11:30", "label": "Early release, finals, last day before winter break" },
+    { "date": "2027-01-07", "start": "08:00", "end": "11:30", "label": "Early release" },
+    { "date": "2027-01-08", "start": "08:00", "end": "11:30", "label": "Early release" },
+    { "date": "2027-03-18", "start": "08:00", "end": "11:30", "label": "Early release" },
+    { "date": "2027-03-19", "start": "08:00", "end": "11:30", "label": "Early release" },
+    { "date": "2027-05-27", "start": "08:00", "end": "11:30", "label": "Early release, finals" },
+    { "date": "2027-05-28", "start": "08:00", "end": "11:30", "label": "Early release, finals, last day of school" }
   ]
 }

@@ -136,7 +136,7 @@ md.push(`Generated ${nowLocal.replace('T', ' ')} Arizona time by \`node scraper/
 md.push('');
 md.push(`**Open-ice sessions open to a ${kidAge}-year-old (or unclear):** ${main.length} (${counts(main) || 'none'})`);
 md.push('');
-md.push(`**Of those, outside school hours with the ${school.bufferMinutes}-minute travel buffer** (from scraper/school-calendar.json): ${makeable.length} (${counts(makeable) || 'none'})`);
+md.push(`**Of those, ones the boys can make around school** (each rink's drive plus gear and shower time, from scraper/school-calendar.json): ${makeable.length} (${counts(makeable) || 'none'})`);
 md.push('');
 md.push('"Ages" starts with YES (open to the boys) or UNCLEAR (check with the rink). Times are Arizona local. "Spots left" comes from the booking system at the time of the run; "Not shown" means the rink does not publish a cap for that session.');
 md.push('');
@@ -181,7 +181,7 @@ log(`Wrote ${mdPath}`);
 log(`Wrote ${csvPath}`);
 log(`Wrote ${writeCalendar(outDir, { sessions: [...main, ...clinics, ...notOpen], generatedAt: nowLocal, start, end, kidAge, gaps, school, carried })}`);
 log(`Wrote ${writeSnapshot(path.join(outDir, SNAPSHOT_FILE), { generatedAt: nowLocal, sources: snapshot })}`);
-log(`${main.length} open-ice sessions open/unclear (${makeable.length} outside school hours and buffer), ${clinics.length} clinic/camp sessions, ${notOpen.length} not open (appendix).`);
+log(`${main.length} open-ice sessions open/unclear (${makeable.length} they can make around school), ${clinics.length} clinic/camp sessions, ${notOpen.length} not open (appendix).`);
 
 if (printDays > 0) {
   const cutoff = addDays(today, printDays - 1);

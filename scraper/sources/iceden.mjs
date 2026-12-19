@@ -5,7 +5,14 @@
 // Camps are "call to action" cards on each rink's camps page, mostly run by outside companies,
 // with dates but no times; they come through as all-day entries.
 //
-// Adult stick time and adult open hockey live in Mindbody and are 18+, so they are not read.
+// Adult stick time and adult open hockey (18+) are not read, because they can't be. Each rink's
+// adult stick time and adult open hockey pages carry the rules and price but no dates; the dates
+// live only in Mindbody. Checked 2026-12-19: Mindbody's public schedule page
+// (clients.mindbodyonline.com/classic/ws) answers every automated read with a Cloudflare
+// "Security Check" (HTTP 403, needs JavaScript), and its consumer site loads the schedule from an
+// API that requires a token. We do not get around a block, so the page says where to look instead
+// (ADULT_NOTE below). If Mindbody ever serves that schedule as plain HTML, read it here and mark
+// it eligibility 'not-open' so it lands behind "Show adult-only".
 // The rinks' SportsEngine calendar feeds were empty when this was written (2026-12-01).
 
 import { fetchText, dayName, prettyTime, stripHtml, seriesText, monthNumber, inferDate, addDays } from '../lib.mjs';
@@ -17,6 +24,7 @@ export const ICEDEN_RINKS = [
     youth: '/page/show/2711738-youth-hockey-programs',
     clinics: '/page/show/2820404-youth-hockey-skills-clinics',
     camps: '/page/show/2791173-hockey-camps',
+    adultPages: ['/adult-stick-time', '/adult-open-hockey'],
   },
   {
     rink: 'Ice Den Scottsdale',
@@ -24,6 +32,7 @@ export const ICEDEN_RINKS = [
     youth: '/page/show/2678497-youth-hockey-programs',
     clinics: '/page/show/2808810-youth-hockey-skills-clinics',
     camps: '/page/show/2678494-hockey-camps',
+    adultPages: ['/adult-stick-time', '/adult-open-hockey'],
   },
 ];
 
@@ -247,9 +256,15 @@ async function readCamps({ site, ctx }) {
   return { sessions, gaps };
 }
 
+// Shown in the page's "what couldn't be read" list, so the missing adult sessions are explained.
+const ADULT_NOTE =
+  "Ice Den Chandler and Ice Den Scottsdale adult stick time and adult open hockey: the dates are only in Mindbody, the rinks' booking system, which turns automated readers away, so they are not on this calendar. Check " +
+  ICEDEN_RINKS.map((r) => r.adultPages.map((p) => r.base + p).join(' and ')).join(', or ') +
+  ' (each has a "Book adult hockey sessions" link).';
+
 export async function scrapeIceDen(ctx) {
   const sessions = [];
-  const gaps = [];
+  const gaps = [ADULT_NOTE];
   for (const site of ICEDEN_RINKS) {
     // One after another, never in parallel, so the one-request-per-second pacing holds.
     for (const part of [

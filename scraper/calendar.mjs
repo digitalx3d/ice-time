@@ -61,30 +61,55 @@ function rinkCss() {
 }
 
 /**
- * Does a session clash with school? '' = no, 'during' = overlaps school hours,
- * 'close' = outside school hours but inside the travel buffer before the bell or after release.
- * opts.during switches the check on; opts.close adds the buffer. Weekends, breaks and holidays
- * never clash. All-day entries count as the whole day.
+ * School-day timing for one session, from school-calendar.json. null when school doesn't apply:
+ * weekends, breaks, holidays and adult-only sessions (those are for a parent, not the boys).
+ * Otherwise { bell, release, drive, back, ready, code } in minutes after midnight:
+ *   morning session (ends by the bell): back = end + gear off + drive home + shower + drive to
+ *     school, the earliest they could be at school. Later than the bell means 'close'.
+ *   afternoon session (starts after release): ready = release + drive to the rink + gear on, the
+ *     earliest they could be on the ice. Later than the start means 'close'.
+ *   anything overlapping school hours is 'during'. All-day entries count as the whole day.
+ * drive is that rink's driveMinutes, or the longest one listed for a rink not in the file.
  *
- * Written in plain old JavaScript on purpose: the page embeds this exact function's source
- * (schoolConflict.toString()), so run.mjs counts and the page filters can never disagree.
+ * schoolTimes and schoolConflict are written in plain old JavaScript on purpose: the page embeds
+ * their exact source (toString()), so run.mjs counts and the page filters can never disagree.
  */
-export function schoolConflict(s, school, opts) {
-  if (!school || !opts || !opts.during) return '';
-  var d = s.date, i, start = null, end = null;
-  for (i = 0; i < school.noSchool.length; i++) if (d >= school.noSchool[i].from && d <= school.noSchool[i].to) return '';
+export function schoolTimes(s, school) {
+  if (!school || s.elig === 'not-open' || s.eligibility === 'not-open') return null;
+  var d = s.date, i, k, start = null, end = null;
+  for (i = 0; i < school.noSchool.length; i++) if (d >= school.noSchool[i].from && d <= school.noSchool[i].to) return null;
   for (i = 0; i < school.shortDays.length; i++) if (school.shortDays[i].date === d) { start = school.shortDays[i].start; end = school.shortDays[i].end; }
   if (start === null) {
     var wd = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][new Date(d + 'T00:00:00Z').getUTCDay()];
-    if (school.normalDays.weekdays.indexOf(wd) < 0) return '';
+    if (school.normalDays.weekdays.indexOf(wd) < 0) return null;
     start = school.normalDays.start; end = school.normalDays.end;
   }
   function m(t) { var p = t.split(':'); return Number(p[0]) * 60 + Number(p[1]); }
-  var a = s.start ? m(s.start) : 0, b = s.end ? m(s.end) : 24 * 60;
-  var ss = m(start), se = m(end), buf = Number(school.bufferMinutes) || 0;
-  if (a < se && b > ss) return 'during';
-  if (opts.close && a < se + buf && b > ss - buf) return 'close';
-  return '';
+  var tr = school.travel, dm = tr.driveMinutes, drive = dm[s.rink];
+  if (typeof drive !== 'number') { drive = 0; for (k in dm) if (dm[k] > drive) drive = dm[k]; }
+  var a = s.allDay || !s.start ? 0 : m(s.start), b = s.allDay || !s.end ? 24 * 60 : m(s.end);
+  var r = { bell: m(start), release: m(end), drive: drive, back: null, ready: null, code: '' };
+  if (a < r.release && b > r.bell) r.code = 'during';
+  else if (b <= r.bell) {
+    r.back = b + tr.gearOffMinutes + drive + tr.showerMinutes + tr.homeToSchoolMinutes;
+    if (r.back > r.bell) r.code = 'close';
+  } else {
+    r.ready = r.release + drive + tr.gearOnMinutes;
+    if (r.ready > a) r.code = 'close';
+  }
+  return r;
+}
+
+/**
+ * Does a session clash with school? '' = no, 'during' = overlaps school hours, 'close' = outside
+ * school hours but they can't get there (or back to school) in time; see schoolTimes.
+ * opts.during switches the check on; opts.close adds the travel check.
+ */
+export function schoolConflict(s, school, opts) {
+  if (!opts || !opts.during) return '';
+  var r = schoolTimes(s, school);
+  if (!r || !r.code || (r.code === 'close' && !opts.close)) return '';
+  return r.code;
 }
 
 // "6:30am-7:30am" -> { start: "06:30", end: "07:30" }
@@ -155,6 +180,7 @@ export function buildCalendarHtml({ sessions, generatedAt, start, end, kidAge = 
   // Keep "</script>" and friends from ever closing the data block early.
   const json = JSON.stringify(payload).replace(/</g, '\\u003c').replace(/\u2028|\u2029/g, ' ');
   return TEMPLATE.replace('/*__RINK_CSS__*/', () => rinkCss())
+    .replace('/*__SCHOOL_TIMES_FN__*/', () => schoolTimes.toString())
     .replace('/*__SCHOOL_FN__*/', () => schoolConflict.toString())
     .replace('/*__DATA__*/', () => json);
 }
@@ -515,6 +541,7 @@ var STALE_DAYS = 5;
 
 // ---------- data prep ----------
 // School check, shared with run.mjs (same function, embedded at build time).
+var schoolTimes = /*__SCHOOL_TIMES_FN__*/;
 var schoolConflict = /*__SCHOOL_FN__*/;
 
 var S = D.sessions.map(function(s){
@@ -687,7 +714,7 @@ function buildFilters(){
     var during = checkbox('Hide sessions during school', state.schoolDuring, function(v){
       state.schoolDuring = v; store.set('schoolDuring', v); syncClose(); render();
     });
-    closeBox = checkbox('Hide sessions too close to school (' + D.school.bufferMinutes + ' minutes of travel)', state.schoolClose, function(v){
+    closeBox = checkbox('Hide sessions too close to school (counts each rink\'s drive, gear and shower time)', state.schoolClose, function(v){
       state.schoolClose = v; store.set('schoolClose', v); render();
     }, { cls: 'sub' });
     tg.append(during.label, closeBox.label);
@@ -1051,6 +1078,17 @@ function renderMonth(){
 }
 
 // ---------- detail ----------
+// Why a session is "too close to school", with the actual clock times.
+function hm(n){ return String(Math.floor(n/60)).padStart(2,'0') + ':' + String(n%60).padStart(2,'0'); }
+function closeText(s){
+  var r = schoolTimes(s, D.school), tr = D.school.travel, where = rinkShort(s) || s.rink;
+  if (!r) return '';
+  if (r.back !== null) return 'Too close to school. After ' + tr.gearOffMinutes + ' minutes to get gear off, the ' + r.drive + '-minute drive home from ' + where +
+    ', a ' + tr.showerMinutes + '-minute shower and ' + tr.homeToSchoolMinutes + ' minutes to school, the earliest they reach school is ' + fmtTimeFull(hm(r.back)) +
+    ', after the ' + fmtTimeFull(hm(r.bell)) + ' bell.';
+  return 'Too close to school. Leaving at ' + fmtTimeFull(hm(r.release)) + ', the ' + r.drive + '-minute drive to ' + where + ' and ' + tr.gearOnMinutes +
+    ' minutes to get gear on puts them on the ice at ' + fmtTimeFull(hm(r.ready)) + ', after the ' + fmtTimeFull(s.start) + ' start.';
+}
 function openDetail(s){
   var dlg = $('dlg'); dlg.textContent = ''; colorize(dlg, s);
   var head = el('div', 'd-head' + (s.adult ? ' adult' : ''));
@@ -1068,7 +1106,7 @@ function openDetail(s){
   if (s.past) body.append(el('div', 'warn', 'This session has already happened.'));
   if (s.adult) body.append(el('div', 'warn', 'Not open to a ' + D.kidAge + '-year-old. Shown for reference.'));
   if (s.school === 'during') body.append(el('div', 'warn school', s.allDay ? 'This camp day is a school day.' : 'This is during school hours.'));
-  if (s.school === 'close') body.append(el('div', 'warn school', 'This is less than ' + D.school.bufferMinutes + ' minutes from the school bell, so it means leaving class early or arriving late.'));
+  if (s.school === 'close') body.append(el('div', 'warn school', closeText(s)));
   if (s.noOnline){
     var co = el('div', 'callout');
     co.append(el('div', null, 'Online sign-up is off for this session.'));
@@ -1191,7 +1229,15 @@ function buildFooter(){
     var sd = el('details'); sd.append(el('summary', null, 'How the school filters work'));
     var su = el('ul'), sc = D.school, wd = sc.normalDays.weekdays;
     su.append(el('li', null, 'School days: ' + wd[0] + ' to ' + wd[wd.length-1] + ', ' + fmtTimeFull(sc.normalDays.start) + ' to ' + fmtTimeFull(sc.normalDays.end) + '.'));
-    su.append(el('li', null, 'Travel and gear time: ' + sc.bufferMinutes + ' minutes before the morning bell and after release. "Too close to school" hides sessions inside that window.'));
+    var tr = sc.travel;
+    su.append(el('li', null, 'Morning sessions: the session has to end early enough for ' + tr.gearOffMinutes + ' minutes to get gear off, the drive home, a ' +
+      tr.showerMinutes + '-minute shower and ' + tr.homeToSchoolMinutes + ' minutes to school, all before the ' + fmtTimeFull(sc.normalDays.start) + ' bell. There is no limit on how early it starts.'));
+    su.append(el('li', null, 'Afternoon sessions: from ' + fmtTimeFull(sc.normalDays.end) + ', the drive to the rink plus ' + tr.gearOnMinutes +
+      ' minutes to get gear on has to fit before the session starts. "Too close to school" hides sessions that don\'t fit.'));
+    var dl = Object.keys(tr.driveMinutes).sort(function(a, b){ return tr.driveMinutes[a] - tr.driveMinutes[b]; })
+      .map(function(k){ var r = D.rinks.filter(function(x){ return x.name === k || k.indexOf(x.short) > -1; })[0]; return (r ? r.short : k) + ' ' + tr.driveMinutes[k]; });
+    su.append(el('li', null, 'Drive from home in weekday rush hour, in minutes: ' + dl.join(', ') + '.'));
+    su.append(el('li', null, 'Adult-only sessions are never hidden by these filters.'));
     sc.shortDays.forEach(function(x){ su.append(el('li', null, fmtShort(x.date) + ': ' + x.label + ', school ' + fmtTimeFull(x.start) + ' to ' + fmtTimeFull(x.end) + '.')); });
     sc.noSchool.forEach(function(x){ su.append(el('li', null, x.label + ': ' + fmtShort(x.from) + (x.to !== x.from ? ' to ' + fmtShort(x.to) : '') + ', nothing hidden.')); });
     su.append(el('li', null, 'Weekends are never hidden.'));

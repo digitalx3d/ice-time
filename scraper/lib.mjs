@@ -157,8 +157,21 @@ export function loadSchoolCalendar(file) {
   const n = raw.normalDays || bad('normalDays is missing');
   if (!Array.isArray(n.weekdays) || !n.weekdays.every((d) => days.includes(d))) bad('normalDays.weekdays must list days like "Mon"');
   if (!isTime(n.start) || !isTime(n.end) || n.start >= n.end) bad('normalDays start and end must be "HH:MM", start before end');
-  const buffer = Number(raw.bufferMinutes);
-  if (!Number.isFinite(buffer) || buffer < 0 || buffer > 240) bad('bufferMinutes must be a number from 0 to 240');
+  const mins = (v, name) => {
+    const x = Number(v);
+    if (v === undefined || v === null || v === '' || !Number.isFinite(x) || x < 0 || x > 240) bad(`${name} must be a number of minutes from 0 to 240`);
+    return x;
+  };
+  const tr = raw.travel || bad('travel is missing (gear, shower and drive minutes)');
+  const drives = tr.driveMinutes;
+  if (!drives || typeof drives !== 'object' || !Object.keys(drives).length) bad('travel.driveMinutes must list at least one rink');
+  const travel = {
+    gearOnMinutes: mins(tr.gearOnMinutes, 'travel.gearOnMinutes'),
+    gearOffMinutes: mins(tr.gearOffMinutes, 'travel.gearOffMinutes'),
+    showerMinutes: mins(tr.showerMinutes, 'travel.showerMinutes'),
+    homeToSchoolMinutes: mins(tr.homeToSchoolMinutes, 'travel.homeToSchoolMinutes'),
+    driveMinutes: Object.fromEntries(Object.entries(drives).map(([rink, v]) => [rink, mins(v, `travel.driveMinutes "${rink}"`)])),
+  };
   const noSchool = (raw.noSchool || []).map((x, i) => {
     if (!isDate(x.from) || !isDate(x.to || x.from) || (x.to || x.from) < x.from) bad(`noSchool entry ${i + 1} needs from/to dates`);
     return { from: x.from, to: x.to || x.from, label: String(x.label || 'No school') };
@@ -167,7 +180,7 @@ export function loadSchoolCalendar(file) {
     if (!isDate(x.date) || !isTime(x.start) || !isTime(x.end) || x.start >= x.end) bad(`shortDays entry ${i + 1} needs a date and start/end times`);
     return { date: x.date, start: x.start, end: x.end, label: String(x.label || 'Different hours') };
   });
-  return { bufferMinutes: buffer, normalDays: { weekdays: n.weekdays, start: n.start, end: n.end }, noSchool, shortDays };
+  return { travel, normalDays: { weekdays: n.weekdays, start: n.start, end: n.end }, noSchool, shortDays };
 }
 
 export function stripHtml(s) {
